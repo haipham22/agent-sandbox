@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { pickHostIP } from '../src/host-ip.js';
 import { allocateInstance, validLabel } from '../src/instances.js';
-import { banner, portsFromEnv, runArgs } from '../src/launcher.js';
+import { banner, portsFromEnv, runArgs, uiHostOf } from '../src/launcher.js';
 import { formatLogLine } from '../src/sandbox-log.js';
 
 const v4 = (address, internal = false) => ({ address, family: 'IPv4', internal });
@@ -73,6 +73,14 @@ test('banner tells the owner exactly what the agent machine needs', () => {
   assert.match(text, /claude mcp add --transport http sandbox http:\/\/192\.168\.1\.5:2378\/mcp/);
   assert.match(text, /a{64}/);
   assert.match(text, /http:\/\/localhost:8080/);
+
+  const exposed = banner({ url: '', setup: '', token: '' }, { uiHost: '100.69.69.72' });
+  assert.match(exposed, /http:\/\/100\.69\.69\.72:8080/);
+  assert.doesNotMatch(exposed, /this machine only/);
+
+test('uiHostOf falls back to 127.0.0.1 without a container', () => {
+  assert.equal(uiHostOf('no-such-sandbox'), '127.0.0.1');
+});
 });
 
 test('allocateInstance takes the next free block and skips used indexes', () => {

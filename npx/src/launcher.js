@@ -74,13 +74,14 @@ export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind =
   return args;
 }
 
-async function waitReady(child, deadline) {
+async function waitReady(child, deadline, uiHost = DEFAULTS.uiBind) {
   while (Date.now() < deadline) {
     if (child.exitCode !== null) return false;
     // sandboxd opens its listeners only after the inner dockerd is ready, so
-    // the owner page answering means the whole sandbox is up.
+    // the owner page answering means the whole sandbox is up. Probe the same
+    // address the UI is published on — with --allow-hosts localhost refuses.
     try {
-      const r = await fetch(`http://127.0.0.1:${DEFAULTS.uiPort}/`);
+      const r = await fetch(`http://${uiHost}:${DEFAULTS.uiPort}/`);
       if (r.ok) return true;
     } catch { /* not up yet */ }
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -88,13 +89,14 @@ async function waitReady(child, deadline) {
   return false;
 }
 
-export function banner(info, { label } = {}) {
+export function banner(info, { label, uiHost = DEFAULTS.uiBind } = {}) {
   const who = label ? ` (project: ${label})` : '';
+  const uiURL = `http://${uiHost === DEFAULTS.uiBind ? 'localhost' : uiHost}:${DEFAULTS.uiPort}`;
   return [
     '',
     `  agent-sandbox is running${who} — Ctrl+C stops it.`,
     '',
-    `  Owner page (this machine only):  http://localhost:${DEFAULTS.uiPort}`,
+    `  Owner page${uiHost === DEFAULTS.uiBind ? ' (this machine only)' : ` (via --allow-hosts ${uiHost})`}:  ${uiURL}`,
     '',
     '  Send these two things to the person using the agent machine:',
     '',
@@ -161,11 +163,24 @@ export async function up(opts = {}) {
   process.on('SIGTERM', stop);
 
   const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code ?? 1)));
-  if (await waitReady(child, Date.now() + READY_TIMEOUT_MS)) {
-    try {
-      out.write(banner(await mintToken({ format: 'mcp', label: opts.label }), { label: opts.label }) + '\n');
-    } catch (err) {
-      out.write(`  The sandbox is up but no token could be minted: ${err.message}\n`);
+  const uiHost = opts.allowHosts ?? DEFAULTS.uiBind;
+  if (await waitReady(child, Date.now() + READY_TIMEOUT_MS, uiHost)) {
+    // The UI answers but a mint right after can still lose a race (port
+    // proxy, sandbox warming up): retry briefly instead of scaring the user.
+    let info = null;
+    let lastErr = null;
+    for (let i = 0; i < 5 && !info; i++) {
+      if (i) await new Promise((resolve) => setTimeout(resolve, 2000));
+      try {
+        info = await mintToken({ format: 'mcp', label: opts.label, uiHost });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (info) {
+      out.write(banner(info, { label: opts.label, uiHost }) + '\n');
+    } else {
+      out.write(`  The sandbox is up but no one-time token could be minted: ${lastErr.message}\n`);
     }
   } else if (child.exitCode === null) {
     out.write('  The sandbox did not become ready in time — run with --verbose to see why.\n');
@@ -181,8 +196,9 @@ export async function up(opts = {}) {
  * --powershell) for a sandbox already running on this machine.
  */
 export async function token({ label = '', format = 'mcp', sandbox = 'sandbox', expires = '', out = process.stdout } = {}) {
+  const uiHost = uiHostOf(sandbox);
   if (expires) {
-    const r = await fetch(`http://127.0.0.1:${uiPortOf(sandbox)}/api/tokens`, {
+    const r = await fetch(`http://${uiHost}:${uiPortOf(sandbox)}/api/tokens`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label, expires }),
     });
@@ -191,12 +207,28 @@ export async function token({ label = '', format = 'mcp', sandbox = 'sandbox', e
     out.write(`${body.token}\n\n  Long-lived access token for "${body.label}"${body.expiresAt ? ` — expires ${body.expiresAt}` : ' — never expires'}.\n  Run once on the agent machine (the token is inside), then restart Claude Code:\n    ${body.setup}\n  Revoke it any time next to the token on the owner page.\n`);
     return;
   }
-  const info = await mintToken({ format, label, uiPort: uiPortOf(sandbox) });
+  const info = await mintToken({ format, label, uiPort: uiPortOf(sandbox), uiHost });
   if (format === 'mcp') {
     out.write(`${info.token}\n\n  One-time, expires in 5 minutes. Paste it into the agent's chat.\n  Not plugged in yet? On the agent machine: ${info.setup}\n`);
   } else {
     out.write(`${info.command}\n`);
   }
+}
+
+/** The address an instance's owner page is published on: --allow-hosts binds
+    a specific IP (localhost then refuses), anything else keeps 127.0.0.1. */
+export function uiHostOf(sandbox) {
+  const name = sandbox === 'sandbox' ? 'agent-sandbox' : `agent-sandbox-${sandbox}`;
+  const r = spawnSync('docker', ['inspect', '-f', '{{json .HostConfig.PortBindings}}', name], { encoding: 'utf8' });
+  let bindings;
+  try {
+    bindings = JSON.parse(r.stdout || '');
+  } catch {
+    return DEFAULTS.uiBind;
+  }
+  const entry = bindings && bindings[`${DEFAULTS.uiPort}/tcp`];
+  const ip = entry && entry[0] && entry[0].HostIp;
+  return ip && ip !== '0.0.0.0' ? ip : DEFAULTS.uiBind;
 }
 
 /** The published owner-page port of one sandbox instance. */
@@ -208,17 +240,18 @@ export function uiPortOf(sandbox) {
 }
 
 /** mintToken against a specific instance's owner page. */
-export async function mintToken({ format = 'mcp', label = '', uiPort = DEFAULTS.uiPort } = {}) {
+export async function mintToken({ format = 'mcp', label = '', uiPort = DEFAULTS.uiPort, uiHost = DEFAULTS.uiBind } = {}) {
   const q = new URLSearchParams({ format });
   if (label) q.set('label', label);
   let res;
   try {
-    res = await fetch(`http://127.0.0.1:${uiPort}/api/connect/token?${q}`, {
+    res = await fetch(`http://${uiHost}:${uiPort}/api/connect/token?${q}`, {
       method: 'POST',
       headers: { Accept: 'application/json' },
     });
-  } catch {
-    throw new LaunchError('the sandbox is not running on this machine — start it with: npx -y @haipham22/agent-sandbox');
+  } catch (err) {
+    const why = err.cause?.code ?? err.message;
+    throw new LaunchError(`cannot reach the owner page (${why}) — if the sandbox is meant to be up, start it with: npx -y @haipham22/agent-sandbox`);
   }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new LaunchError(body.message ?? `the sandbox refused (HTTP ${res.status})`);
