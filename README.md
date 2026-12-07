@@ -168,4 +168,5 @@ Requirements: Go 1.26+, Docker. No third-party Go dependencies.
 
 ## License
 
-[GPL-3.0](LICENSE)
+Copyright © 2026 agent-sandbox contributors — released under
+[GPL-3.0](LICENSE).
