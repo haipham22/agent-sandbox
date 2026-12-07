@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
-          working-directory: npx
+          package_json_file: npx/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 24
