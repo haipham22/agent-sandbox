@@ -14,14 +14,10 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/haipham22/govern/graceful"
@@ -29,7 +25,6 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/haipham22/agent-sandbox/internal/connect"
 	"github.com/haipham22/agent-sandbox/internal/enroll"
 	"github.com/haipham22/agent-sandbox/internal/mcpserver"
 	"github.com/haipham22/agent-sandbox/internal/pki"
@@ -40,25 +35,6 @@ import (
 )
 
 // version is set at link time (-ldflags "-X main.version=...").
-var version = "dev"
-
-func main() {
-	root := &cobra.Command{
-		Use:           "sandboxd",
-		Short:         "a private, policy-gated Docker daemon for AI agents",
-		SilenceUsage:  true, // usage is for syntax errors, not runtime failures
-		SilenceErrors: true,
-		RunE: func(*cobra.Command, []string) error { // bare `sandboxd` = serve
-			serve()
-			return nil
-		},
-	}
-	root.AddCommand(newServeCmd(), newConnectCmd(), newRotateCmd(), newStatusCmd())
-	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "sandboxd:", err)
-		os.Exit(1)
-	}
-}
 
 func newServeCmd() *cobra.Command {
 	return &cobra.Command{
@@ -69,141 +45,6 @@ func newServeCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-func newConnectCmd() *cobra.Command {
-	var format, hostIP string
-	cmd := &cobra.Command{
-		Use:   "connect",
-		Short: "print the direct-embed connection command (contains the private key; prefer the owner page's one-time token flow)",
-		RunE: func(*cobra.Command, []string) error {
-			connectCmd(format, hostIP)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&format, "format", string(connect.FormatShell), "shell, powershell, agent or all")
-	cmd.Flags().StringVar(&hostIP, "host-ip", "", "LAN IP to put in the command (overrides SANDBOX_HOST_IP)")
-	return cmd
-}
-
-func newRotateCmd() *cobra.Command {
-	var hostIP string
-	cmd := &cobra.Command{
-		Use:   "rotate",
-		Short: "replace the CA, server and client certificates — every issued connection stops working",
-		RunE: func(*cobra.Command, []string) error {
-			rotateCmd(hostIP)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&hostIP, "host-ip", "", "LAN IP for the new server cert (overrides SANDBOX_HOST_IP)")
-	return cmd
-}
-
-func newStatusCmd() *cobra.Command {
-	var hostIP string
-	cmd := &cobra.Command{
-		Use:   "status",
-		Short: "show the certificate store",
-		RunE: func(*cobra.Command, []string) error {
-			statusCmd(hostIP)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&hostIP, "host-ip", "", "report whether the server cert covers this IP")
-	return cmd
-}
-
-// flagHostIPValue reads a --host-ip string flag off a command's flag set.
-// --- configuration ---
-
-type config struct {
-	name        string
-	hostIP      string
-	portMin     int
-	portMax     int
-	apiPort     int
-	enrollPort  int
-	mcpPort     int
-	uiPort      int
-	logLevel    string
-	dataDir     string
-	dockerRoot  string
-	innerSocket string
-	dockerdBin  string
-}
-
-func loadConfig() (config, error) {
-	c := config{
-		name:        envStr("SANDBOX_NAME", "sandbox"),
-		hostIP:      strings.TrimSpace(os.Getenv("SANDBOX_HOST_IP")),
-		apiPort:     2376,
-		uiPort:      8080,
-		dataDir:     envStr("SANDBOX_DATA_DIR", "/var/lib/agent-sandbox"),
-		dockerRoot:  envStr("SANDBOX_DOCKER_ROOT", "/var/lib/docker"),
-		innerSocket: envStr("SANDBOX_INNER_SOCKET", "/run/inner/docker.sock"),
-		dockerdBin:  envStr("SANDBOX_DOCKERD_BIN", "dockerd"),
-		logLevel:    envStr("SANDBOX_LOG_LEVEL", "info"),
-	}
-	var err error
-	if c.apiPort, err = envInt("SANDBOX_API_PORT", 2376); err != nil {
-		return c, err
-	}
-	if c.uiPort, err = envInt("SANDBOX_UI_PORT", 8080); err != nil {
-		return c, err
-	}
-	if c.enrollPort, err = envInt("SANDBOX_ENROLL_PORT", 2377); err != nil {
-		return c, err
-	}
-	if c.mcpPort, err = envInt("SANDBOX_MCP_PORT", 2378); err != nil {
-		return c, err
-	}
-	if c.portMin, c.portMax, err = parsePortRange(envStr("SANDBOX_PORT_RANGE", "29300-29399")); err != nil {
-		return c, err
-	}
-	if c.name == "" {
-		return c, errors.New("SANDBOX_NAME must not be empty")
-	}
-	return c, nil
-}
-
-func envStr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}
-
-func envInt(key string, def int) (int, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return 0, fmt.Errorf("%s=%q is not an integer", key, v)
-	}
-	return n, nil
-}
-
-// parsePortRange parses "29300-29399".
-func parsePortRange(s string) (int, int, error) {
-	loStr, hiStr, ok := strings.Cut(s, "-")
-	if !ok {
-		return 0, 0, fmt.Errorf("%s=%q is not a range like 29300-29399", "SANDBOX_PORT_RANGE", s)
-	}
-	lo, err := strconv.Atoi(strings.TrimSpace(loStr))
-	if err != nil {
-		return 0, 0, fmt.Errorf("SANDBOX_PORT_RANGE=%q: %w", s, err)
-	}
-	hi, err := strconv.Atoi(strings.TrimSpace(hiStr))
-	if err != nil {
-		return 0, 0, fmt.Errorf("SANDBOX_PORT_RANGE=%q: %w", s, err)
-	}
-	if lo < 1 || hi > 65535 || lo > hi {
-		return 0, 0, fmt.Errorf("SANDBOX_PORT_RANGE=%q is not a valid port range", s)
-	}
-	return lo, hi, nil
 }
 
 // --- serve ---
@@ -400,122 +241,4 @@ func newLogger(level string) *zap.SugaredLogger {
 func fatalf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "sandboxd: "+format+"\n", a...)
 	os.Exit(1)
-}
-
-// --- connect ---
-
-func connectCmd(formatFlag, hostIPFlag string) {
-	cfg, err := loadConfig()
-	if err != nil {
-		fatalf("%v", err)
-	}
-	f, err := connect.ParseFormat(formatFlag)
-	if err != nil {
-		fatalf("%v", err)
-	}
-	host := hostIPFlag
-	if host == "" {
-		host = cfg.hostIP
-	}
-	if host == "" {
-		host = "127.0.0.1"
-	}
-
-	store := pki.NewStore(cfg.dataDir)
-	if err := store.Load(); err != nil {
-		fatalf("no certificates to hand out (run `sandboxd serve` first): %v", err)
-	}
-	ca, cert, key, err := store.ClientPEMs()
-	if err != nil {
-		fatalf("%v", err)
-	}
-	out, err := connect.Params{
-		Name:       cfg.name,
-		Host:       host,
-		Port:       cfg.apiPort,
-		PortRange:  fmt.Sprintf("%d-%d", cfg.portMin, cfg.portMax),
-		CACert:     ca,
-		ClientCert: cert,
-		ClientKey:  key,
-	}.Render(f)
-	if err != nil {
-		fatalf("%v", err)
-	}
-	fmt.Println(out)
-}
-
-// --- rotate ---
-
-func rotateCmd(hostIPFlag string) {
-	cfg, err := loadConfig()
-	if err != nil {
-		fatalf("%v", err)
-	}
-	host := hostIPFlag
-	if host == "" {
-		host = cfg.hostIP
-	}
-
-	store := pki.NewStore(cfg.dataDir)
-	if err := store.Rotate(host); err != nil {
-		fatalf("rotate failed: %v", err)
-	}
-	info, err := store.Status(host)
-	if err != nil {
-		fatalf("%v", err)
-	}
-	fmt.Printf("sandboxd: rotated the certificate set in %s\n", cfg.dataDir)
-	fmt.Printf("  new CA:      sha256 %s\n", info.CAFingerprint)
-	fmt.Printf("  server SANs: %s\n", strings.Join(info.ServerSANs, ", "))
-	fmt.Printf("  client cert: CN=%s, valid until %s\n", info.ClientCN, info.ClientNotAfter.Format("2006-01-02"))
-	fmt.Println("  every connection command issued before this moment has stopped working;")
-	fmt.Println("  a running sandboxd picks the new set up within 5 seconds — re-run `sandboxd connect` and re-share the command.")
-}
-
-// --- status ---
-
-func statusCmd(hostIPFlag string) {
-	cfg, err := loadConfig()
-	if err != nil {
-		fatalf("%v", err)
-	}
-	host := hostIPFlag
-	if host == "" {
-		host = cfg.hostIP
-	}
-	store := pki.NewStore(cfg.dataDir)
-	info, err := store.Status(host)
-	if err != nil {
-		var missing *pki.MissingFilesError
-		if errors.As(err, &missing) {
-			fatalf("no certificate set in %s yet (%v) — run `sandboxd serve` once", cfg.dataDir, err)
-		}
-		fatalf("%v", err)
-	}
-	out, err := json.MarshalIndent(map[string]any{
-		"name":       cfg.name,
-		"dataDir":    cfg.dataDir,
-		"hostIP":     host,
-		"apiPort":    cfg.apiPort,
-		"uiPort":     cfg.uiPort,
-		"portRange":  fmt.Sprintf("%d-%d", cfg.portMin, cfg.portMax),
-		"dockerRoot": cfg.dockerRoot,
-		"certificates": map[string]any{
-			"caFingerprint":  info.CAFingerprint,
-			"caNotAfter":     info.CANotAfter,
-			"serverNotAfter": info.ServerNotAfter,
-			"serverSANs":     info.ServerSANs,
-			"clientCN":       info.ClientCN,
-			"clientNotAfter": info.ClientNotAfter,
-			"coversHostIP":   info.CoversHostIP,
-		},
-	}, "", "  ")
-	if err != nil {
-		fatalf("%v", err)
-	}
-	fmt.Println(string(out))
-	if !info.CoversHostIP {
-		fmt.Printf("NOTE: the server cert does not cover %q yet — run `sandboxd serve` with SANDBOX_HOST_IP=%s or `sandboxd rotate --host-ip=%s`.\n",
-			host, host, host)
-	}
 }

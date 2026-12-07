@@ -12,7 +12,7 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
-    -o /out/sandboxd .
+    -o /out/sandboxd ./cmd
 
 # --- runtime stage ---
 # The dind image already ships dockerd (SANDBOX_DOCKERD_BIN=dockerd) and the

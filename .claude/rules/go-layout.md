@@ -5,7 +5,7 @@ paths: ["**/*.go", "**/go.mod", "**/Makefile"]
 # Go — bố cục repo
 
 ```
-main.go                # mỏng: cobra root + parse config, wire các package, không logic
+cmd/                   # package main: main.go (cobra root + config mỏng) + 1 file mỗi subcommand (serve/connect/rotate/status.go)
 internal/<pkg>/        # một package một việc; không export ra ngoài module
 npx/                   # launcher đa sandbox (Node, không dependency runtime)
 Makefile .golangci.yml
