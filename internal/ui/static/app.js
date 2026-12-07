@@ -324,18 +324,24 @@ htmx.config.includeIndicatorStyles = false;
 
 document.body.addEventListener('change', (e) => {
   if (e.target.id === 'token-expiry') {
-    document.getElementById('token-date').classList.toggle('hidden', e.target.value !== 'custom');
+    const date = document.getElementById('token-date');
+    date.classList.toggle('hidden', e.target.value !== 'custom');
+    date.min = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
   }
 });
 
 document.body.addEventListener('click', async (e) => {
   const btn = e.target.closest('#token-create');
   if (!btn || btn.disabled) return;
-  const out = document.getElementById('token-out');
+  const out = document.getElementById('token-new');
   const msg = document.getElementById('token-msg');
   const label = document.getElementById('token-label').value.trim();
   const sel = document.getElementById('token-expiry').value;
-  const expires = sel === 'custom' ? document.getElementById('token-date').value : sel;
+  const day = document.getElementById('token-date').value;
+  // A chosen date means "usable through that day" on the owner's clock.
+  const expires = sel === 'custom' ? (day ? new Date(`${day}T23:59:59`).toISOString() : '') : sel;
+  if (!label) { msg.textContent = t('tokens.needLabel'); document.getElementById('token-label').focus(); return; }
+  if (!/^[A-Za-z0-9-]{1,32}$/.test(label)) { msg.textContent = t('tokens.badLabel'); document.getElementById('token-label').focus(); return; }
   if (sel === 'custom' && !expires) { msg.textContent = t('tokens.needDate'); return; }
   if (sel === 'forever') {
     const ok = await Alpine.store('confirm').ask(t('tokens.foreverTitle'), t('tokens.foreverText'));
@@ -353,6 +359,9 @@ document.body.addEventListener('click', async (e) => {
     // The full token is shown exactly once, right here.
     out.innerHTML = renderNewToken(body);
     fillText(out);
+    refreshTokenList();
+  } catch {
+    msg.textContent = t('error.offline');
   } finally {
     btn.disabled = false;
   }
@@ -363,23 +372,51 @@ document.body.addEventListener('click', async (e) => {
 window.renderNewToken = (b) => {
   const esc = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<div class="font-sans whitespace-normal w-full">
-<p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.once"></p>
-<pre id="new-token" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm break-all select-all cursor-pointer">${esc(b.token)}</pre>
-<p class="m-0 mt-3 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.setupOnce"></p>
-<pre class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">${esc(b.setup)}</pre>
-<button type="button" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer"
-  onclick="copyText(this.previousElementSibling.textContent).then(ok => { this.textContent = ok ? t('connect.copied') : t('connect.copyFail'); setTimeout(() => this.textContent = t('connect.copy'), 2000); })" data-i18n="connect.copy"></button>
+<p class="m-0 mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300" data-i18n="tokens.once"></p>
+<pre id="new-token" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm whitespace-pre-wrap break-all select-all cursor-pointer">${esc(b.token)}</pre>
+<p class="m-0 mt-3 mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300" data-i18n="tokens.setupOnce"></p>
+<pre id="new-token-setup" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">${esc(b.setup)}</pre>
+${copyButton()}
+<details class="mt-3">
+  <summary class="text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none" data-i18n="tokens.configJson"></summary>
+  <pre class="m-0 mt-1 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">${esc(b.config || '')}</pre>
+  ${copyButton()}
+</details>
+<button type="button" class="mt-3 px-2.5 py-1 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+  onclick="this.closest('#token-new').innerHTML = ''" data-i18n="tokens.done"></button>
 </div>`;
 };
+
+/* Copy button for the <pre> right before it. */
+const copyButton = () => `<button type="button" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer"
+  onclick="copyText(this.previousElementSibling.textContent).then(ok => { this.textContent = ok ? t('connect.copied') : t('connect.copyFail'); setTimeout(() => this.textContent = t('connect.copy'), 2000); })" data-i18n="connect.copy"></button>`;
+
+/* Re-fetch the token list now instead of waiting for the 10 s poll. */
+const refreshTokenList = () => htmx.ajax('GET', '/api/tokens', { target: '#token-list', swap: 'innerHTML' });
+
 
 /* Per-token revoke: confirm, then refresh the list. */
 document.body.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-revoke-token]');
   if (!btn) return;
   const label = btn.getAttribute('data-revoke-token');
-  const ok = await Alpine.store('confirm').ask(t('tokens.revokeTitle'), t('tokens.revokeText'));
+  const ok = await Alpine.store('confirm').ask(`${t('tokens.revokeTitle')} — ${label}`, t('tokens.revokeText'));
   if (!ok) return;
   await fetch('/api/tokens?label=' + encodeURIComponent(label), { method: 'DELETE' });
-  htmx.trigger(document.getElementById('token-out'), 'refresh');
-  document.getElementById('token-out').dispatchEvent(new Event('htmx:refresh'));
+  refreshTokenList();
+});
+
+/* Polls failing (sandbox stopped, network gone) → say so instead of showing
+   stale "running" tiles; the first successful request hides it again. */
+document.body.addEventListener('htmx:sendError', () => { document.getElementById('conn-lost').hidden = false; });
+document.body.addEventListener('htmx:afterRequest', (e) => {
+  if (e.detail.successful) document.getElementById('conn-lost').hidden = true;
+});
+
+/* Enter in the access-token fields creates the token, like a form submit. */
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  if (!e.target.closest('#token-label, #token-expiry, #token-date')) return;
+  e.preventDefault();
+  document.getElementById('token-create').click();
 });

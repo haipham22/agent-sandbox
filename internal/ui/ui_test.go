@@ -167,7 +167,7 @@ func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 func (f *fixture) get(t *testing.T, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	f.handler.ServeHTTP(w, localReq(http.MethodGet, path, nil))
 	return w
 }
 
@@ -175,7 +175,7 @@ func (f *fixture) get(t *testing.T, path string) *httptest.ResponseRecorder {
 func (f *fixture) post(t *testing.T, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req := localReq(http.MethodPost, path, strings.NewReader(body))
 	if strings.HasPrefix(body, "{") {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -197,7 +197,7 @@ func TestHostIPCandidatesPicker(t *testing.T) {
 	h := Handler(Options{Name: "sandbox", HostIP: "10.0.0.5", Port: 2376, PortMin: 29300, PortMax: 29399,
 		Store: store, InnerSocket: sock, HostIPCandidates: got})
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/hostips", nil))
+	h.ServeHTTP(w, localReq(http.MethodGet, "/api/hostips", nil))
 	body := w.Body.String()
 	for _, want := range []string{
 		`data-pick-ip="192.168.1.20" aria-pressed="false"`,
@@ -211,7 +211,7 @@ func TestHostIPCandidatesPicker(t *testing.T) {
 	}
 	// With real LAN IPs at hand, the misleading host.docker.internal hint goes.
 	w = httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	h.ServeHTTP(w, localReq(http.MethodGet, "/api/status", nil))
 	if strings.Contains(w.Body.String(), "data-use-ip") {
 		t.Error("status must not offer the host.docker.internal hint when LAN IPs are known")
 	}
@@ -222,7 +222,7 @@ func TestHostIPCandidatesPicker(t *testing.T) {
 func TestHostIPFromThePageForm(t *testing.T) {
 	sock, rec := fakeDockerd(t)
 	f := newFixture(t, sock, rec)
-	req := httptest.NewRequest(http.MethodPost, "/api/hostip", strings.NewReader("ip=10.4.5.6"))
+	req := localReq(http.MethodPost, "/api/hostip", strings.NewReader("ip=10.4.5.6"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("HX-Request", "true")
 	w := httptest.NewRecorder()
@@ -233,7 +233,7 @@ func TestHostIPFromThePageForm(t *testing.T) {
 	if info, err := f.store.Status("10.4.5.6"); err != nil || !info.CoversHostIP {
 		t.Errorf("server cert must cover the IP saved from the form (err=%v)", err)
 	}
-	empty := httptest.NewRequest(http.MethodPost, "/api/hostip", strings.NewReader("ip="))
+	empty := localReq(http.MethodPost, "/api/hostip", strings.NewReader("ip="))
 	empty.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w = httptest.NewRecorder()
 	f.handler.ServeHTTP(w, empty)
@@ -269,7 +269,7 @@ func TestStatusFragment(t *testing.T) {
 	body := w.Body.String()
 	for _, want := range []string{
 		`data-msg-key="status.up"`,
-		`text-emerald-600`,
+		`text-emerald-700`,
 		`127.0.0.1`,
 		// containers 2, images 3, disk 100+200+10+20+30+5 = 365 B
 		`>2</dd>`,
@@ -317,7 +317,7 @@ func TestStatusMismatchHintWhenCertLacksIP(t *testing.T) {
 		Store: store, InnerSocket: sock,
 	})
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	h.ServeHTTP(w, localReq(http.MethodGet, "/api/status", nil))
 	if !strings.Contains(w.Body.String(), `data-msg-key="status.ipMismatch"`) {
 		t.Errorf("mismatch hint missing for uncovered IP:\n%s", w.Body.String())
 	}
@@ -772,7 +772,7 @@ func TestConnectMCPFragment(t *testing.T) {
 func TestConnectMCPJSONForLauncher(t *testing.T) {
 	sock, rec := fakeDockerd(t)
 	f := newFixture(t, sock, rec)
-	req := httptest.NewRequest(http.MethodPost, "/api/connect/token?format=mcp", nil)
+	req := localReq(http.MethodPost, "/api/connect/token?format=mcp", nil)
 	req.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	f.handler.ServeHTTP(w, req)
@@ -998,6 +998,12 @@ func TestAccessTokenLifecycle(t *testing.T) {
 		!strings.HasPrefix(created["setup"], "claude mcp add --transport http sandbox") {
 		t.Errorf("create response = %+v", created)
 	}
+	// An access token is meant to be set up once: the command and the
+	// .mcp.json snippet both carry it, so the agent machine pastes nothing later.
+	if !strings.Contains(created["setup"], `--header "Authorization: Bearer `+created["token"]+`"`) ||
+		!strings.Contains(created["config"], `"Authorization": "Bearer `+created["token"]+`"`) {
+		t.Errorf("setup/config must carry the access token: %+v", created)
+	}
 	// The row is listed, masked, with the fake session count.
 	list := f.get(t, "/api/tokens")
 	body := list.Body.String()
@@ -1021,7 +1027,7 @@ func TestAccessTokenLifecycle(t *testing.T) {
 	if w := f.get(t, "/api/tokens?label="); w.Code != http.StatusOK {
 		t.Errorf("delete without label must still answer 200-empty via GET routing or 400") // GET never reaches DELETE handler
 	}
-	del := httptest.NewRequest(http.MethodDelete, "/api/tokens?label=qa", nil)
+	del := localReq(http.MethodDelete, "/api/tokens?label=qa", nil)
 	w = httptest.NewRecorder()
 	f.handler.ServeHTTP(w, del)
 	if w.Code != http.StatusOK {
@@ -1043,5 +1049,41 @@ func TestAccessTokenLifecycle(t *testing.T) {
 	}
 	if _, ok := f.persistent.Authenticate(created["token"]); ok {
 		t.Error("old token must stay revoked after replacement")
+	}
+	// Rotating a live label (token leaked) must also end the sessions that
+	// were opened with the old token, like the per-token revoke button.
+	f.mcp.lastKick = ""
+	if w := f.post(t, "/api/tokens", `{"label":"qa","expires":"1w"}`); w.Code != http.StatusOK {
+		t.Fatalf("rotate: status %d", w.Code)
+	}
+	if f.mcp.lastKick != "qa" {
+		t.Errorf("rotating qa must close the old qa sessions (kicked %q)", f.mcp.lastKick)
+	}
+}
+
+// localReq is httptest.NewRequest as a browser on the owner's machine sends
+// it: Host localhost:8080 (httptest's default example.com is refused by guard).
+func localReq(method, path string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, path, body)
+	r.Host = "localhost:8080"
+	return r
+}
+
+func TestParseExpiryEndOfDay(t *testing.T) {
+	// The page sends the end of the chosen day on the owner's clock.
+	got, err := parseExpiry("2027-01-15T16:59:59Z")
+	if err != nil || !got.Equal(time.Date(2027, 1, 15, 16, 59, 59, 0, time.UTC)) {
+		t.Fatalf("RFC3339 = %v, %v", got, err)
+	}
+	// A bare date (CLI) is usable through that whole day, not its first second.
+	got, err = parseExpiry("2027-01-15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2027, 1, 15, 23, 59, 59, 0, time.Local); !got.Equal(want) {
+		t.Errorf("date = %v, want %v", got, want)
+	}
+	if _, err := parseExpiry("15/01/2027"); err == nil {
+		t.Error("other formats must be refused")
 	}
 }

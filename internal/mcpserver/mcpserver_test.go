@@ -385,6 +385,19 @@ func TestLockedSessionsAreCapped(t *testing.T) {
 	}
 }
 
+func TestByLabelCountsRecentSessionsOnly(t *testing.T) {
+	st := newSessionStore(12*time.Hour, 24*time.Hour)
+	now := time.Now()
+	st.now = func() time.Time { return now }
+	fresh, _ := st.create("10.0.0.2")
+	st.update(fresh, func(x *session) { x.unlocked = true; x.label = "qa" })
+	stale, _ := st.create("10.0.0.3")
+	st.update(stale, func(x *session) { x.unlocked = true; x.label = "qa"; x.lastSeen = now.Add(-activeWindow - time.Minute) })
+	if got := st.byLabel()["mcp-qa"]; got != 1 {
+		t.Errorf("sessions for qa = %d, want 1 (a client that quit without DELETE must stop counting)", got)
+	}
+}
+
 func TestParsePortSpecs(t *testing.T) {
 	exposed, bindings, hosts, err := parsePortSpecs([]string{"29300:80", "29301:53/udp", "29310-29312:3000-3002", "29320-29322:9000", "8000"})
 	if err != nil {

@@ -301,6 +301,16 @@ func (p Params) MCPAddCommand() string {
 	return fmt.Sprintf("claude mcp add --transport http %s %s", p.Name, p.MCPURL())
 }
 
+// MCPAddCommandWithToken registers the sandbox's MCP server with a
+// long-lived access token in the Authorization header, so every new Claude
+// Code session on the agent machine connects on its own — nothing to paste
+// per session. Only for access tokens: a one-time token would die after the
+// first session.
+func (p Params) MCPAddCommandWithToken() string {
+	return fmt.Sprintf(`claude mcp add --transport http %s %s --header "Authorization: Bearer %s"`,
+		p.Name, p.MCPURL(), p.Token)
+}
+
 // RenderToken produces the token-flow command text for one format. It needs
 // Token, EnrollPort and CACert; it never embeds ClientCert/ClientKey.
 // FormatMCP is not a command: the UI renders the token plus the one-time MCP

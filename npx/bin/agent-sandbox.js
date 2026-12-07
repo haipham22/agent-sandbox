@@ -9,8 +9,11 @@ import { add, down, LaunchError, list, token, up } from '../src/launcher.js';
 const HELP = `agent-sandbox — a private Docker daemon for AI agents on other machines
 
 Usage:
-  npx -y @haipham22/agent-sandbox [up]     run the sandbox on this machine (Ctrl+C stops it)
-  npx -y @haipham22/agent-sandbox token    print a fresh one-time token for the agent
+  npx -y @haipham22/agent-sandbox [up]          run the sandbox on this machine (Ctrl+C stops it)
+  npx -y @haipham22/agent-sandbox token         print a fresh one-time token for the agent
+  npx -y @haipham22/agent-sandbox add <label>   start another, fully isolated sandbox (own daemon + ports)
+  npx -y @haipham22/agent-sandbox list          show running sandboxes and their ports
+  npx -y @haipham22/agent-sandbox down [label]  stop one sandbox, or all of them (volumes are kept)
 
 Options:
   --host-ip <ip>     LAN IP the agent machine reaches this host at (auto-detected)

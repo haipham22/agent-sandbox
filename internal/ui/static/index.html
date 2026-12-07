@@ -34,6 +34,9 @@
     <button type="button" @click="setLang('en')" :class="lang === 'en' ? tabOn : tabOff" class="first:rounded-l-lg last:rounded-r-lg">EN</button>
   </div>
 </header>
+<div id="conn-lost" hidden class="max-w-3xl mx-auto px-4 pb-3" role="status" aria-live="polite">
+  <p class="m-0 rounded-lg border border-red-300 dark:border-red-500/50 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-sm font-medium text-red-700 dark:text-red-300" data-i18n="error.offline"></p>
+</div>
 <main class="max-w-3xl mx-auto px-4 pb-8 grid grid-cols-1 gap-4">
   <section class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5">
     <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="status.title"></h2>
@@ -51,7 +54,7 @@
         hx-get="/api/hostips" hx-trigger="load, sandbox-refresh from:body" hx-swap="innerHTML"></div>
       <input id="ip-input" name="ip" type="text" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="connect.ipCustom"
         class="flex-1 min-w-40 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 font-mono text-sm focus:outline-2 focus:outline-blue-600">
-      <button type="submit" id="ip-save" class="px-3.5 py-2 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 focus:outline-2 focus:outline-blue-600 cursor-pointer" data-i18n="connect.save"></button>
+      <button type="submit" id="ip-save" class="px-3.5 py-2 rounded-lg border border-transparent text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 focus:outline-2 focus:outline-blue-600 cursor-pointer" data-i18n="connect.save"></button>
     </form>
     <p class="m-0 mt-2 min-h-5 text-sm" id="ip-msg"></p>
 
@@ -71,10 +74,10 @@
         class="flex-1 min-w-36 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-mono text-sm focus:outline-2 focus:outline-blue-600">
     </div>
     <div id="connect-out" tabindex="0"
-      class="m-0 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-96 overflow-auto"><span class="text-slate-500" data-i18n="connect.empty"></span></div>
+      class="m-0 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-96 overflow-auto focus-visible:outline-2 focus-visible:outline-blue-600"><span class="text-slate-500" data-i18n="connect.empty"></span></div>
     <div class="flex flex-wrap items-center gap-2.5 mt-2.5">
       <button type="button" id="gen-btn"
-        class="px-3.5 py-2 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
+        class="px-3.5 py-2 rounded-lg border border-transparent text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
         data-i18n="connect.generate"></button>
       <button type="button" id="copy-btn" @click="copied = await copyCmd(); copyFailed = !copied"
         class="px-3.5 py-2 rounded-lg text-sm font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copyToken"></button>
@@ -87,14 +90,14 @@
     <p class="m-0 mt-2 text-xs text-slate-500 dark:text-slate-400" data-i18n="connect.tokenNote"></p>
 
     <details class="mt-4 rounded-lg border border-slate-200 dark:border-slate-700" open>
-      <summary class="px-3 py-2 text-sm font-semibold cursor-pointer select-none" data-i18n="tokens.title"></summary>
+      <summary class="px-3 py-2 text-base font-semibold cursor-pointer select-none" data-i18n="tokens.title"></summary>
       <div class="px-3 pb-3">
         <p class="m-0 mb-2 text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.desc"></p>
         <div class="flex flex-wrap items-center gap-2">
           <input id="token-label" type="text" maxlength="32" pattern="[A-Za-z0-9\-]*" autocomplete="off" spellcheck="false"
             data-i18n-placeholder="tokens.labelPlaceholder"
-            class="w-44 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-mono text-sm focus:outline-2 focus:outline-blue-600">
-          <select id="token-expiry" class="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm focus:outline-2 focus:outline-blue-600">
+            class="w-44 h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-mono text-sm focus:outline-2 focus:outline-blue-600">
+          <select id="token-expiry" class="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm focus:outline-2 focus:outline-blue-600">
             <option value="1m" data-i18n="tokens.ex1m" selected></option>
             <option value="1w" data-i18n="tokens.ex1w"></option>
             <option value="3m" data-i18n="tokens.ex3m"></option>
@@ -102,12 +105,15 @@
             <option value="custom" data-i18n="tokens.exCustom"></option>
             <option value="forever" data-i18n="tokens.exForever"></option>
           </select>
-          <input id="token-date" type="date" class="hidden px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm">
-          <button type="button" id="token-create" class="px-3 py-1.5 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer" data-i18n="tokens.create"></button>
+          <input id="token-date" type="date" class="hidden h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm">
+          <button type="button" id="token-create" class="h-9 px-3 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer" data-i18n="tokens.create"></button>
         </div>
-        <div id="token-out" class="m-0 mt-2 rounded-lg border border-slate-200 dark:border-slate-700 p-0 overflow-auto max-h-80"
-          hx-get="/api/tokens" hx-trigger="load, every 10s, sandbox-refresh from:body" hx-swap="innerHTML"></div>
         <p id="token-msg" class="m-0 mt-1.5 min-h-4 text-xs text-red-600 dark:text-red-400"></p>
+        <!-- The freshly minted token lives here, outside the polled list, so
+             the 10 s refresh can never wipe it before it is copied. -->
+        <div id="token-new" class="empty:hidden min-w-0 mb-2 rounded-lg border border-blue-300 dark:border-blue-500/50 bg-blue-50 dark:bg-blue-500/10 p-3"></div>
+        <div id="token-list" class="m-0 overflow-auto max-h-80"
+          hx-get="/api/tokens" hx-trigger="load, every 10s, sandbox-refresh from:body" hx-swap="innerHTML"></div>
       </div>
     </details>
 

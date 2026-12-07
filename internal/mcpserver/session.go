@@ -155,14 +155,20 @@ func (st *sessionStore) unlockedCount() int {
 	return n
 }
 
-// byLabel counts active unlocked sessions per project label.
+// activeWindow is how recently a session must have made a request to count
+// as open. Clients rarely send DELETE when they quit, so without it the
+// counter would only grow until the 12h idle prune.
+const activeWindow = 30 * time.Minute
+
+// byLabel counts recently active unlocked sessions per project label.
 func (st *sessionStore) byLabel() map[string]int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.pruneLocked(st.now())
+	now := st.now()
+	st.pruneLocked(now)
 	out := map[string]int{}
 	for _, s := range st.byID {
-		if s.unlocked {
+		if s.unlocked && now.Sub(s.lastSeen) <= activeWindow {
 			out[s.cn()]++
 		}
 	}

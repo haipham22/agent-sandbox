@@ -36,18 +36,34 @@ function docker(args) {
 /** The arguments of `docker run` for the sandbox (exported for tests). */
 export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind = DEFAULTS.uiBind, inst = null }) {
   const d = DEFAULTS;
+  // Every port is published 1:1 (host = container). sandboxd advertises the
+  // ports it listens on — in the MCP URL, the docker CLI commands and every
+  // "Reachable at http://IP:PORT" — so an added sandbox must listen on its own
+  // host ports, or it would point agents at the default sandbox's ports.
+  const p = inst
+    ? { api: inst.api, enroll: inst.enroll, mcp: inst.mcp, ui: inst.ui, range: `${inst.rangeStart}-${inst.rangeEnd}` }
+    : { api: d.apiPort, enroll: d.enrollPort, mcp: d.mcpPort, ui: d.uiPort, range: d.portRange };
   const args = [
     'run', '--rm', '--name', name, '--privileged',
-    '-p', `${inst ? inst.api : d.apiPort}:${d.apiPort}`,
-    '-p', `${inst ? inst.enroll : d.enrollPort}:${d.enrollPort}`,
-    '-p', `${inst ? inst.mcp : d.mcpPort}:${d.mcpPort}`,
-    '-p', `${uiBind}:${inst ? inst.ui : d.uiPort}:${d.uiPort}`, // owner page stays local unless --allow-hosts
-    '-p', `${inst ? `${inst.rangeStart}-${inst.rangeEnd}` : d.portRange}:${d.portRange}`,
+    '-p', `${p.api}:${p.api}`,
+    '-p', `${p.enroll}:${p.enroll}`,
+    '-p', `${p.mcp}:${p.mcp}`,
+    '-p', `${uiBind}:${p.ui}:${p.ui}`, // owner page stays local unless --allow-hosts
+    '-p', `${p.range}:${p.range}`,
     // Named volumes: images and certificates survive between runs.
     '-v', `${name}-docker:/var/lib/docker`,
     '-v', `${name}-state:/var/lib/agent-sandbox`,
     '-e', `SANDBOX_HOST_IP=${hostIP}`,
   ];
+  if (inst) {
+    args.push(
+      '-e', `SANDBOX_API_PORT=${p.api}`,
+      '-e', `SANDBOX_ENROLL_PORT=${p.enroll}`,
+      '-e', `SANDBOX_MCP_PORT=${p.mcp}`,
+      '-e', `SANDBOX_UI_PORT=${p.ui}`,
+      '-e', `SANDBOX_PORT_RANGE=${p.range}`,
+    );
+  }
   // The container cannot see the host's interfaces: hand over the LAN IPs so
   // the owner page offers them as one-click choices.
   if (candidates.length) {
@@ -125,7 +141,6 @@ export async function up(opts = {}) {
     out.write(`  --allow-hosts ${uiBind}: the owner page (no login!) is now reachable from ${uiBind} — every machine on the network can open it.\n`);
   }
   const dbgArgs = runArgs({ image: opts.image ?? DEFAULTS.image, name, hostIP, memory: opts.memory, candidates: pick.candidates, uiBind });
-  console.error('[dbg] spawn:', 'docker', dbgArgs.join(' '));
   const child = spawn('docker', dbgArgs,
     { stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [child.stdout, child.stderr]) {
@@ -173,7 +188,7 @@ export async function token({ label = '', format = 'mcp', sandbox = 'sandbox', e
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new LaunchError(body.message ?? `HTTP ${r.status}`);
-    out.write(`${body.token}\n\n  Long-lived access token for "${body.label}"${body.expiresAt ? ` — expires ${body.expiresAt}` : ' — never expires'}.\n  Paste it into the agent machine's .mcp.json (Authorization header). Revoke per token on the owner page.\n`);
+    out.write(`${body.token}\n\n  Long-lived access token for "${body.label}"${body.expiresAt ? ` — expires ${body.expiresAt}` : ' — never expires'}.\n  Run once on the agent machine (the token is inside), then restart Claude Code:\n    ${body.setup}\n  Revoke it any time next to the token on the owner page.\n`);
     return;
   }
   const info = await mintToken({ format, label, uiPort: uiPortOf(sandbox) });
@@ -187,10 +202,9 @@ export async function token({ label = '', format = 'mcp', sandbox = 'sandbox', e
 /** The published owner-page port of one sandbox instance. */
 export function uiPortOf(sandbox) {
   const name = sandbox === 'sandbox' ? 'agent-sandbox' : `agent-sandbox-${sandbox}`;
-  const r = spawnSync('docker', ['port', name, String(DEFAULTS.uiPort)], { encoding: 'utf8' });
-  const m = (r.stdout || '').match(/:(\d+)\s*$/);
-  if (!m) throw new LaunchError(`no sandbox named "${sandbox}" is running — see: npx -y @haipham22/agent-sandbox list`);
-  return Number(m[1]);
+  const p = instancePorts(name);
+  if (!p) throw new LaunchError(`no sandbox named "${sandbox}" is running — see: npx -y @haipham22/agent-sandbox list`);
+  return p.ui;
 }
 
 /** mintToken against a specific instance's owner page. */
@@ -216,9 +230,27 @@ export async function mintToken({ format = 'mcp', label = '', uiPort = DEFAULTS.
 function containerList() {
   const r = spawnSync('docker', ['ps', '-a', '--format', '{{.Names}}\t{{.Status}}', '--filter', 'name=^agent-sandbox'], { encoding: 'utf8' });
   return (r.stdout || '').split('\n').filter(Boolean).map((line) => {
-    const [name, ...rest] = line.split('\t');
-    return { name, status: rest.join('\t') };
+    const [name, status = ''] = line.split('\t');
+    return { name, status };
   });
+}
+
+/* A sandbox's ports, read from its own SANDBOX_* environment (ports are
+   published 1:1, so these are also the host ports). Missing variables mean
+   the default sandbox's values. */
+export function portsFromEnv(envLines) {
+  const env = Object.fromEntries(envLines.filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  return {
+    mcp: Number(env.SANDBOX_MCP_PORT ?? DEFAULTS.mcpPort),
+    ui: Number(env.SANDBOX_UI_PORT ?? DEFAULTS.uiPort),
+    range: env.SANDBOX_PORT_RANGE ?? DEFAULTS.portRange,
+  };
+}
+
+function instancePorts(container) {
+  const r = spawnSync('docker', ['inspect', '-f', '{{range .Config.Env}}{{println .}}{{end}}', container], { encoding: 'utf8' });
+  if (r.status !== 0) return null;
+  return portsFromEnv((r.stdout || '').split('\n'));
 }
 
 export function add(label, opts = {}) {
@@ -266,7 +298,9 @@ export function list() {
   if (!all.length) { out.write('  No sandboxes yet — start one with: npx -y @haipham22/agent-sandbox up\n'); return 0; }
   for (const c of all) {
     const label = c.name === 'agent-sandbox' ? 'sandbox' : c.name.replace('agent-sandbox-', '');
-    out.write(`  ${c.name}  [${label}]  ${c.status}\n`);
+    const p = /^Up/.test(c.status) ? instancePorts(c.name) : null;
+    const where = p ? `  MCP :${p.mcp}  owner page http://localhost:${p.ui}  app ports ${p.range}` : '';
+    out.write(`  ${label.padEnd(16)} ${c.status}${where}\n`);
   }
   return 0;
 }

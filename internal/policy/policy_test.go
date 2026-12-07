@@ -106,6 +106,31 @@ func TestCheckDeny(t *testing.T) {
 			reason: "security-opt",
 		},
 		{
+			name: "create security-opt seccomp=unconfined", method: "POST", path: "/containers/create",
+			body:   mkCreate(t, "nginx", map[string]any{"SecurityOpt": []string{"seccomp=unconfined"}}, nil),
+			reason: "security-opt",
+		},
+		{
+			name: "create security-opt apparmor=unconfined", method: "POST", path: "/containers/create",
+			body:   mkCreate(t, "nginx", map[string]any{"SecurityOpt": []string{"apparmor=unconfined"}}, nil),
+			reason: "security-opt",
+		},
+		{
+			name: "create security-opt SECCOMP=Unconfined", method: "POST", path: "/containers/create",
+			body:   mkCreate(t, "nginx", map[string]any{"SecurityOpt": []string{"SECCOMP=Unconfined"}}, nil),
+			reason: "security-opt",
+		},
+		{
+			name: "create security-opt seccomp={\"defaultAction\":\"SCMP_ACT_ALLOW\"}", method: "POST", path: "/containers/create",
+			body:   mkCreate(t, "nginx", map[string]any{"SecurityOpt": []string{"seccomp={\"defaultAction\":\"SCMP_ACT_ALLOW\"}"}}, nil),
+			reason: "security-opt",
+		},
+		{
+			name: "create security-opt systempaths=unconfined", method: "POST", path: "/containers/create",
+			body:   mkCreate(t, "nginx", map[string]any{"SecurityOpt": []string{"systempaths=unconfined"}}, nil),
+			reason: "security-opt",
+		},
+		{
 			name: "create sysctls", method: "POST", path: "/containers/create",
 			body:   mkCreate(t, "nginx", map[string]any{"Sysctls": map[string]string{"net.ipv4.ip_forward": "1"}}, nil),
 			reason: "sysctl",
@@ -406,5 +431,18 @@ func TestRootBindRefused(t *testing.T) {
 	body := []byte(`{"Image":"alpine:3","HostConfig":{"Binds":["/home/proj:/work"]}}`)
 	if d := cfg.Check("POST", "/containers/create", nil, body); d.Deny {
 		t.Errorf("ordinary bind refused: %s", d.Reason)
+	}
+}
+
+func TestSecurityOptNoNewPrivilegesAllowed(t *testing.T) {
+	for _, opt := range []string{"no-new-privileges", "no-new-privileges:true", "no-new-privileges=true"} {
+		if !safeSecurityOpt(opt) {
+			t.Errorf("%q tightens isolation and must stay allowed", opt)
+		}
+	}
+	for _, opt := range []string{"seccomp=unconfined", "apparmor=unconfined", "label=disable", "seccomp=/tmp/p.json", "no-new-privileges=false"} {
+		if safeSecurityOpt(opt) {
+			t.Errorf("%q must be refused", opt)
+		}
 	}
 }

@@ -79,6 +79,47 @@ Options: `--host-ip <ip>` (override the detected LAN IP), `--label <name>`
 (project label, shown per session under *Recent connections*),
 `--memory 6g`, `--verbose`, `--image <ref>`.
 
+### Access tokens: set up once, no token per session
+
+For a teammate or project that uses the sandbox every day, create an
+**access token** on the owner page (*Access tokens*: a label plus 1 week,
+1 month, 3 months, 1 year, a date of your choice, or never). The page shows
+one command with the token already inside it — run it once on the agent
+machine and every later Claude Code session connects on its own:
+
+```sh
+claude mcp add --transport http sandbox http://192.168.1.20:2378/mcp \
+  --header "Authorization: Bearer <access token>"
+```
+
+or mint one from the terminal:
+
+```sh
+npx -y @haipham22/agent-sandbox token --label web-admin --expires 1m
+```
+
+Access tokens are stored hashed in the sandbox's state volume, so they survive
+restarts. The full token is shown once. **Revoke** next to a token cuts only
+that project's sessions; *Disconnect everyone* cuts everything.
+
+### Several isolated sandboxes
+
+One Docker daemon has no notion of users: whoever connects sees every
+container. To give people or projects their own daemon, start one sandbox per
+label:
+
+```sh
+npx -y @haipham22/agent-sandbox add web-admin   # second sandbox, own daemon + volumes
+npx -y @haipham22/agent-sandbox list            # running sandboxes and their ports
+npx -y @haipham22/agent-sandbox down web-admin  # stop one (volumes are kept); no label = all
+npx -y @haipham22/agent-sandbox token --sandbox web-admin --expires 3m
+```
+
+Each sandbox gets its own block of ports — sandbox *i* uses MCP `2378+10i`,
+owner page `8080+i` and app ports `29300+100i`–`29399+100i` (ports already in
+use are skipped) — and its own tokens: a token for one sandbox is refused by
+every other.
+
 ### Advanced: the full docker CLI
 
 MCP tools cover running, building (from files the agent sends) and inspecting
@@ -162,6 +203,10 @@ Notes:
      your LAN could see a token or hijack a running session — on an untrusted
      network, use the mTLS docker CLI path instead. **Revoke** on the owner page
      cuts every MCP session and every pending token at once.
+   - **Access tokens** (long-lived, optional) trade that one-time property for
+     convenience: a leaked access token works until it expires or is revoked.
+     Prefer short lifetimes (1 week / 1 month), one token per person or
+     project, and revoke when someone leaves. Only a SHA-256 hash is stored.
    - The **docker CLI path** is mutual TLS 1.3 with short-lived client
      certificates.
    - The **owner page** is published on `127.0.0.1` only and has no login;

@@ -92,6 +92,7 @@ func (s *Server) callTool(r *http.Request, sess *session, name string, args json
 func (s *Server) rules() string {
 	return fmt.Sprintf("Publish container ports only on host ports %d-%d; a published app is reachable at http://%s:<host port>. "+
 		"Bind mounts only see files inside the sandbox, not the agent machine — ship code with copy_to_container or build_image. "+
+		"Containers keep running after this session ends — remove the ones you no longer need with remove_container. "+
 		"When the sandbox refuses a request, the error says why and how to fix it; adjust instead of working around it.",
 		s.opts.PortMin, s.opts.PortMax, s.opts.HostIP())
 }
@@ -126,8 +127,8 @@ func (s *Server) toolset() []tool {
 	containerArg := str("Container name or id")
 	return []tool{
 		{name: "connect", open: true, run: s.toolConnect,
-			description: "Unlock this session with the one-time token the sandbox owner handed out (the user pastes it into the chat). Call it once, before any other tool. The token cannot be reused; a new session needs a new token.",
-			schema:      obj(map[string]any{"token": str("The one-time token")}, "token")},
+			description: "Unlock this session with the token the sandbox owner handed out (the user pastes it into the chat). Call it once, before any other tool. Not needed when the MCP registration already sends an access token in its Authorization header. A one-time token cannot be reused; a new session needs a new one.",
+			schema:      obj(map[string]any{"token": str("The token from the sandbox owner (one-time or access token)")}, "token")},
 		{name: "status", run: s.toolStatus,
 			description: "Show the sandbox daemon version, container/image counts and this session's identity.",
 			schema:      obj(map[string]any{})},
@@ -135,7 +136,7 @@ func (s *Server) toolset() []tool {
 			description: "List containers in the sandbox.",
 			schema:      obj(map[string]any{"all": flag("Include stopped containers (default true)")})},
 		{name: "run_container", run: s.toolRunContainer,
-			description: "Create and start a container (pulls the image if needed). Publish ports as \"HOST:CONTAINER\" with HOST inside the allowed range.",
+			description: fmt.Sprintf("Create and start a container (pulls the image if needed). Publish ports as \"HOST:CONTAINER\" with HOST in %d-%d (the session instructions give the URL to open). The container keeps running after this session ends.", s.opts.PortMin, s.opts.PortMax),
 			schema: obj(map[string]any{
 				"image":   str("Image, e.g. nginx:alpine"),
 				"name":    str("Container name"),
@@ -362,7 +363,10 @@ func (s *Server) toolRunContainer(ctx context.Context, sess *session, raw json.R
 	_ = json.Unmarshal(res.body, &created)
 	id := created.ID
 	if st := s.docker(ctx, sess, http.MethodPost, "/containers/"+id+"/start", nil, nil, "", callTimeout); !st.ok() {
-		return fail("created %s but it did not start: %s", shortID(id), st.message())
+		// Do not leave a "Created" container behind holding the name: the agent
+		// retries with the same name and would hit a conflict otherwise.
+		s.docker(ctx, sess, http.MethodDelete, "/containers/"+id, url.Values{"force": {"1"}}, nil, "", callTimeout)
+		return fail("%s did not start and was removed: %s", shortID(id), st.message())
 	}
 	label := shortID(id)
 	if a.Name != "" {

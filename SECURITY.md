@@ -35,6 +35,14 @@ user.
    kills every MCP session and every pending token immediately. Nothing on
    the agent machine outlives a revoke.
 
+## Long-lived access tokens
+
+Access tokens (owner page → *Access tokens*, or `token --expires`) are
+optional. They are stored only as SHA-256 hashes in the sandbox's state
+volume, shown in full exactly once, and can be revoked one by one. A leaked
+access token grants MCP access to that one sandbox until it expires or is
+revoked — use short lifetimes and one token per person or project.
+
 ## What is deliberately NOT protected
 
 - **MCP runs over plain HTTP on your LAN.** The agent machine installs no

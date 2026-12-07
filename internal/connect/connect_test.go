@@ -261,6 +261,10 @@ func TestMCPOverHTTP(t *testing.T) {
 	if strings.Contains(p.MCPAddCommand(), p.Token) {
 		t.Error("the registration command must not carry the token")
 	}
+	// The access-token variant registers once *with* the token.
+	if got, want := p.MCPAddCommandWithToken(), `claude mcp add --transport http sandbox http://192.168.0.42:2378/mcp --header "Authorization: Bearer onetimetoken"`; got != want {
+		t.Errorf("MCPAddCommandWithToken = %q, want %q", got, want)
+	}
 	var cfg struct {
 		MCPServers map[string]struct {
 			Type    string            `json:"type"`

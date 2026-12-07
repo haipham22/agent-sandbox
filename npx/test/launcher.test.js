@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { pickHostIP } from '../src/host-ip.js';
-import { banner, runArgs } from '../src/launcher.js';
+import { allocateInstance, validLabel } from '../src/instances.js';
+import { banner, portsFromEnv, runArgs } from '../src/launcher.js';
 import { formatLogLine } from '../src/sandbox-log.js';
 
 const v4 = (address, internal = false) => ({ address, family: 'IPv4', internal });
@@ -72,4 +73,43 @@ test('banner tells the owner exactly what the agent machine needs', () => {
   assert.match(text, /claude mcp add --transport http sandbox http:\/\/192\.168\.1\.5:2378\/mcp/);
   assert.match(text, /a{64}/);
   assert.match(text, /http:\/\/localhost:8080/);
+});
+
+test('allocateInstance takes the next free block and skips used indexes', () => {
+  const first = allocateInstance([], 'web-admin');
+  assert.deepEqual(
+    { container: first.container, mcp: first.mcp, ui: first.ui, range: [first.rangeStart, first.rangeEnd] },
+    { container: 'agent-sandbox-web-admin', mcp: 2388, ui: 8081, range: [29400, 29499] },
+  );
+  // Index 1 taken (and 3): the next sandbox lands on index 2, never a used block.
+  const next = allocateInstance([{ index: 1 }, { index: 3 }], 'qa');
+  assert.equal(next.index, 2);
+  assert.equal(next.mcp, 2398);
+  assert.equal(next.rangeStart, 29500);
+});
+
+test('validLabel accepts container-safe names only', () => {
+  for (const ok of ['web-admin', 'qa', 'a1_b2']) assert.ok(validLabel(ok), ok);
+  for (const bad of ['', 'Web', 'dự-án', '-x', 'a b', '../x', 'x'.repeat(33)]) assert.ok(!validLabel(bad), bad);
+});
+
+test('portsFromEnv reads an added sandbox\'s ports and defaults the rest', () => {
+  assert.deepEqual(
+    portsFromEnv(['PATH=/usr/bin', 'SANDBOX_MCP_PORT=2388', 'SANDBOX_UI_PORT=8081', 'SANDBOX_PORT_RANGE=29400-29499', '']),
+    { mcp: 2388, ui: 8081, range: '29400-29499' },
+  );
+  assert.deepEqual(portsFromEnv(['SANDBOX_HOST_IP=10.0.0.5']), { mcp: 2378, ui: 8080, range: '29300-29399' });
+});
+
+test('runArgs publishes an added sandbox 1:1 and tells sandboxd its ports', () => {
+  const inst = allocateInstance([], 'web-admin');
+  const args = runArgs({ image: 'img', name: inst.container, hostIP: '10.0.0.5', inst });
+  const joined = args.join(' ');
+  for (const want of ['-p 2388:2388', '-p 127.0.0.1:8081:8081', '-p 29400-29499:29400-29499',
+    'SANDBOX_MCP_PORT=2388', 'SANDBOX_UI_PORT=8081', 'SANDBOX_PORT_RANGE=29400-29499', 'SANDBOX_ENROLL_PORT=2387', 'SANDBOX_API_PORT=2386']) {
+    assert.ok(joined.includes(want), `missing ${want} in: ${joined}`);
+  }
+  // The default sandbox keeps its historical ports and needs no overrides.
+  const def = runArgs({ image: 'img', name: 'agent-sandbox', hostIP: '10.0.0.5' }).join(' ');
+  assert.ok(def.includes('-p 2378:2378') && !def.includes('SANDBOX_MCP_PORT'), def);
 });

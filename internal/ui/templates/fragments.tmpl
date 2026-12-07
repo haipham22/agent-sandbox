@@ -6,7 +6,7 @@
 {{define "status"}}<dl class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 m-0">
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
     <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.daemon">daemon</dt>
-    <dd id="st-daemon" class="mt-0.5 text-lg font-semibold tabular-nums {{if .DockerdUp}}text-emerald-600 dark:text-emerald-400{{else}}text-red-600 dark:text-red-400{{end}}" data-msg-key="{{if .DockerdUp}}status.up{{else}}status.down{{end}}"></dd>
+    <dd id="st-daemon" class="mt-0.5 text-lg font-semibold tabular-nums {{if .DockerdUp}}text-emerald-700 dark:text-emerald-400{{else}}text-red-600 dark:text-red-400{{end}}" data-msg-key="{{if .DockerdUp}}status.up{{else}}status.down{{end}}"></dd>
   </div>
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
     <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.hostip">host ip</dt>
@@ -42,7 +42,7 @@
 {{/* Host-IP picker: one button per LAN IP the launcher detected; the one in
      use is pressed. [data-current-ip] lets the page prefill the field. */}}
 {{define "hostips"}}{{range .Choices}}<button type="button" data-pick-ip="{{.IP}}" aria-pressed="{{if .Current}}true{{else}}false{{end}}"
-  class="px-3 py-1.5 rounded-full border text-xs font-mono cursor-pointer border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-600 aria-pressed:bg-blue-600 aria-pressed:border-blue-600 aria-pressed:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">{{.IP}}{{if .Interface}} <span class="font-sans opacity-75">· {{.Interface}}</span>{{end}}</button>{{end}}<span hidden data-current-ip="{{.Current}}"></span>{{end}}
+  class="px-3 py-1.5 rounded-full border text-xs font-mono cursor-pointer border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-600 aria-pressed:bg-blue-600 aria-pressed:border-blue-600 aria-pressed:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">{{.IP}}{{if .Interface}} <span class="font-sans">· {{.Interface}}</span>{{end}}</button>{{end}}<span hidden data-current-ip="{{.Current}}"></span>{{end}}
 
 {{/* Token fragments: [data-cmd] is what "copy command" copies; the hidden
      [data-prompt] textarea is what "copy prompt for agent" copies. Both carry
@@ -57,10 +57,10 @@
   {{if .Forever}}<span class="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400" data-i18n="tokens.forever"></span>
   {{else if .Expired}}<span class="text-[11px] font-semibold uppercase text-red-600 dark:text-red-400" data-i18n="tokens.expired"></span>
   {{else}}<time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.ExpiresAt}}"></time>{{end}}
-  {{if .Used}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.lastUsed"></span><time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.LastUsedAt}}"></time>{{else}}<span class="text-xs text-slate-400 dark:text-slate-500" data-i18n="tokens.neverUsed"></span>{{end}}
+  {{if .Used}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.lastUsed"></span><time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.LastUsedAt}}"></time>{{else}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.neverUsed"></span>{{end}}
   {{if and (not .Revoked) (not .Expired)}}<span class="text-xs text-emerald-700 dark:text-emerald-400" data-i18n="tokens.sessionsCount"></span><span class="text-xs font-mono text-emerald-700 dark:text-emerald-400" data-sessions="{{.Label}}">{{.Sessions}}</span>{{end}}
   <button type="button" data-revoke-token="{{.Label}}" class="ml-auto px-2 py-0.5 rounded-md text-xs font-semibold border border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white cursor-pointer" data-i18n="tokens.revoke"></button>
-</div>{{else}}<span class="text-slate-400 dark:text-slate-500 text-sm" data-i18n="tokens.none"></span>{{end}}{{end}}
+</div>{{else}}<span class="text-slate-500 dark:text-slate-400 text-sm" data-i18n="tokens.none"></span>{{end}}{{end}}
 
 {{define "tokenNew"}}<div class="font-sans whitespace-normal w-full">
 <p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.once"></p>
@@ -70,7 +70,7 @@
 <button type="button" data-copy="#token-setup" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copy"></button>
 </div>{{end}}
 
-{{define "mcp"}}<div class="font-sans whitespace-normal">
+{{define "mcp"}}<div class="font-sans whitespace-normal break-normal">
 <p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="mcp.tokenLabel"></p>
 <pre id="mcp-token" data-cmd class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm leading-relaxed whitespace-pre-wrap break-all select-all">{{.Token}}</pre>
 <p class="m-0 mt-3 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="mcp.setupOnce"></p>
@@ -100,7 +100,7 @@
 {{define "denylog"}}{{range .}}<tr class="border-t border-slate-200 dark:border-slate-700">
   <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.Time}}"></time></td>
   <td class="py-1.5 px-2 text-sm whitespace-nowrap">{{.Method}}{{if .CN}} &middot; {{.CN}}{{end}}</td>
-  <td class="py-1.5 px-2 font-mono text-xs break-all">{{.Path}}{{if .Image}} ({{.Image}}){{end}}</td>
+  <td class="py-1.5 px-2 font-mono text-xs break-words min-w-[12rem]">{{.Path}}{{if .Image}} ({{.Image}}){{end}}</td>
   <td class="py-1.5 px-2 font-mono text-xs text-slate-600 dark:text-slate-400 break-all min-w-[16rem]">{{.Reason}}</td>
 </tr>
 {{end}}{{end}}

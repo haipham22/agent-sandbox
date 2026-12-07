@@ -176,7 +176,7 @@ func Handler(opts Options) http.Handler {
 	// a 404.
 	mux.Handle("/static/", http.StripPrefix("/static/",
 		http.FileServerFS(mustSubFS(staticFiles, "static"))))
-	return mux
+	return guard(mux, opts.Logger)
 }
 
 // index serves the embedded single page.
@@ -344,11 +344,11 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 type tokenRow struct {
 	Label      string
 	Prefix     string
-	ExpiresAt  time.Time
+	ExpiresAt  string // RFC3339, empty when the token never expires
 	Forever    bool
 	Expired    bool
-	Revoked    bool // always false: revoked rows are pruned from the list
-	LastUsedAt time.Time
+	Revoked    bool   // always false: revoked rows are pruned from the list
+	LastUsedAt string // RFC3339, empty when never used
 	Used       bool
 	Sessions   int
 }
@@ -362,24 +362,7 @@ func (h *handler) sessionsFor(label string) int {
 }
 
 func (h *handler) tokensList(w http.ResponseWriter, _ *http.Request) {
-	if h.opts.Persistent == nil {
-		h.render(w, http.StatusOK, "tokens", []tokenRow{})
-		return
-	}
-	rows := []tokenRow{}
-	for _, e := range h.opts.Persistent.List() {
-		rows = append(rows, tokenRow{
-			Label:      e.Label,
-			Prefix:     e.Prefix,
-			ExpiresAt:  e.ExpiresAt,
-			Forever:    e.ExpiresAt.IsZero(),
-			Expired:    e.Expired,
-			LastUsedAt: e.LastUsedAt,
-			Used:       !e.LastUsedAt.IsZero(),
-			Sessions:   h.sessionsFor(e.Label),
-		})
-	}
-	h.render(w, http.StatusOK, "tokens", rows)
+	h.render(w, http.StatusOK, "tokens", h.tokenRows())
 }
 
 // tokenCreate mints a long-lived access token: the full token is returned
@@ -412,17 +395,17 @@ func (h *handler) tokenCreate(w http.ResponseWriter, r *http.Request) {
 		lifetime = 0
 	case "", "1w", "1m", "3m", "1y":
 		lifetime, _ = enroll.LifetimeFor(body.Expires)
-	default: // a date, YYYY-MM-DD
-		day, err := time.ParseInLocation("2006-01-02", body.Expires, time.Local)
+	default: // a custom date
+		until, err := parseExpiry(body.Expires)
 		if err != nil {
-			fail(w, http.StatusBadRequest, "expires must be 1w, 1m, 3m, 1y, forever or a YYYY-MM-DD date")
+			fail(w, http.StatusBadRequest, "expires must be 1w, 1m, 3m, 1y, forever, a YYYY-MM-DD date or an RFC3339 time")
 			return
 		}
-		if day.Before(time.Now()) {
+		if !until.After(time.Now()) {
 			fail(w, http.StatusBadRequest, "the expiry date is in the past")
 			return
 		}
-		lifetime = time.Until(day)
+		lifetime = time.Until(until)
 	}
 	token, err := h.opts.Persistent.NewPersistent(label, lifetime)
 	if err != nil {
@@ -430,12 +413,18 @@ func (h *handler) tokenCreate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "cannot mint the access token")
 		return
 	}
+	// A new token for an existing label replaces the old one (rotation after
+	// a leak): sessions opened with the old token must end too.
+	if h.opts.MCP != nil {
+		h.opts.MCP.RevokeByLabel(label)
+	}
 	ip := h.hostIPValue()
 	if ip == "" {
 		ip = "127.0.0.1"
 	}
-	setup := connect.Params{Name: h.opts.Name, Host: ip, Port: h.opts.Port,
-		MCPPort: h.opts.MCPPort, Label: label}.MCPAddCommand()
+	params := connect.Params{Name: h.opts.Name, Host: ip, Port: h.opts.Port,
+		MCPPort: h.opts.MCPPort, Label: label, Token: token}
+	setup := params.MCPAddCommandWithToken()
 	var until string
 	if lifetime > 0 {
 		until = time.Now().Add(lifetime).Format(time.RFC3339)
@@ -447,7 +436,8 @@ func (h *handler) tokenCreate(w http.ResponseWriter, r *http.Request) {
 		"label":     label,
 		"expiresAt": until,
 		"setup":     setup,
-		"url":       connect.Params{Name: h.opts.Name, Host: ip, MCPPort: h.opts.MCPPort}.MCPURL(),
+		"config":    params.MCPConfigJSON(),
+		"url":       params.MCPURL(),
 	})
 }
 
@@ -476,13 +466,38 @@ func (h *handler) tokenRows() []tokenRow {
 	}
 	for _, e := range h.opts.Persistent.List() {
 		rows = append(rows, tokenRow{
-			Label: e.Label, Prefix: e.Prefix, ExpiresAt: e.ExpiresAt,
+			Label: e.Label, Prefix: e.Prefix, ExpiresAt: rfc3339(e.ExpiresAt),
 			Forever: e.ExpiresAt.IsZero(), Expired: e.Expired,
-			LastUsedAt: e.LastUsedAt, Used: !e.LastUsedAt.IsZero(),
+			LastUsedAt: rfc3339(e.LastUsedAt), Used: !e.LastUsedAt.IsZero(),
 			Sessions: h.sessionsFor(e.Label),
 		})
 	}
 	return rows
+}
+
+// parseExpiry reads a custom expiry. The owner page sends an RFC3339 instant
+// (the end of the chosen day in the owner's own time zone); the CLI may send a
+// bare YYYY-MM-DD, which means "usable through that whole day" in the
+// sandbox's time zone — not its first second.
+func parseExpiry(v string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, nil
+	}
+	day, err := time.ParseInLocation("2006-01-02", v, time.Local)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return day.AddDate(0, 0, 1).Add(-time.Second), nil
+}
+
+// rfc3339 renders t for a <time datetime> attribute the browser can parse;
+// the zero time becomes "". Formatting also drops Go's monotonic reading,
+// which time.Time's default String() would print ("m=+2592062.77").
+func rfc3339(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // --- API: connect ---

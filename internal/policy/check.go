@@ -192,11 +192,14 @@ func (c Config) validateHostConfig(h *hostConfig) Decision {
 		return deny("--network host connects the container to the sandbox's own network stack",
 			"use a bridge network or publish a port inside the allowed range instead")
 	}
+	// Allowlist, not denylist: seccomp=, apparmor=, label= and systempaths=
+	// all accept values that loosen isolation ("seccomp=unconfined", or a
+	// custom permissive seccomp profile passed inline as JSON). Only
+	// no-new-privileges is safe — it can tighten the container, never loosen it.
 	for _, opt := range h.SecurityOpt {
-		o := strings.ToLower(strings.TrimSpace(opt))
-		if o == "unconfined" || o == "label=disable" || o == "systempaths=unconfined" {
-			return deny("security-opt "+opt+" disables container isolation",
-				"remove --security-opt "+opt)
+		if !safeSecurityOpt(opt) {
+			return deny("security-opt "+opt+" can weaken container isolation",
+				"remove --security-opt "+opt+" (only no-new-privileges is allowed)")
 		}
 	}
 	if len(h.Sysctls) > 0 {
@@ -344,4 +347,14 @@ func (c Config) checkVolumeBody(body []byte) Decision {
 			"use a plain named volume, or a bind mount of a sandbox file instead")
 	}
 	return allow()
+}
+
+// safeSecurityOpt reports whether a --security-opt value can only tighten a
+// container: no-new-privileges in any of the spellings Docker accepts.
+func safeSecurityOpt(opt string) bool {
+	switch strings.ToLower(strings.TrimSpace(opt)) {
+	case "no-new-privileges", "no-new-privileges:true", "no-new-privileges=true":
+		return true
+	}
+	return false
 }
