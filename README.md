@@ -168,4 +168,4 @@ Requirements: Go 1.26+, Docker. No third-party Go dependencies.
 
 ## License
 
-[MIT](LICENSE)
+[GPL-3.0](LICENSE)
