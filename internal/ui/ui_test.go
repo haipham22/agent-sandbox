@@ -641,7 +641,7 @@ func TestConnectMCPFragment(t *testing.T) {
 	// The fragment is HTML-escaped; unescape before asserting content.
 	body := html.UnescapeString(w.Body.String())
 	for _, want := range []string{
-		`id="mcp-boot"`,
+		`id="mcp-cmd"`,
 		`id="mcp-json"`,
 		"uvx",
 		`"args": ["mcp-server-docker"]`,
@@ -656,34 +656,40 @@ func TestConnectMCPFragment(t *testing.T) {
 			t.Errorf("mcp fragment missing %q", want)
 		}
 	}
-	// The agent prompt carries the bootstrap and the registration with the
-	// SAME token — copying it must not need a second token.
-	prompt := fragPrompt(t, body)
-	if got, want := tokenRe.FindAllString(prompt, -1), tokenRe.FindAllString(mcpBoot(t, body), -1); len(got) != 1 || got[0] != want[0] {
-		t.Errorf("mcp prompt token %v, want exactly the bootstrap token %v", got, want)
+	// ONE command does everything, in order: fetch certs, drop a stale
+	// registration, register — and it never needs the docker CLI.
+	cmd := mcpCmd(t, body)
+	order := []string{"| tar -xz -C", "claude mcp remove sandbox", "claude mcp add sandbox", "registered for this project"}
+	last := -1
+	for _, step := range order {
+		i := strings.Index(cmd, step)
+		if i <= last {
+			t.Fatalf("mcp command: %q missing or out of order in:\n%s", step, cmd)
+		}
+		last = i
 	}
-	if !strings.Contains(prompt, "claude mcp add sandbox") {
-		t.Error("mcp prompt must tell the agent to register the MCP server")
+	if strings.Contains(cmd, "docker context") {
+		t.Error("the MCP command must not depend on the docker CLI")
+	}
+	// The agent prompt embeds that exact command — same token, no second mint.
+	prompt := fragPrompt(t, body)
+	if !strings.Contains(prompt, cmd) {
+		t.Error("mcp prompt must embed the exact command")
+	}
+	if n := len(tokenRe.FindAllString(body, -1)); n != 2 {
+		t.Errorf("want the one token twice (command + prompt), found %d", n)
 	}
 	// The MCP JSON step must not carry private material.
 	if strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, b64prefix(clientCert)) {
 		t.Error("mcp fragment leaks client material")
 	}
-	// Bootstrap is the same cert-fetch command the shell tab renders (modulo
-	// the freshly minted token, which differs per render).
-	wShell := f.post(t, "/api/connect/token?format=shell", "")
-	bootMCP := mcpBoot(t, body)
-	bootShell := fragCmd(t, html.UnescapeString(wShell.Body.String()))
-	if tokenRe.ReplaceAllString(bootMCP, "Bearer <token>") != tokenRe.ReplaceAllString(bootShell, "Bearer <token>") {
-		t.Errorf("mcp bootstrap must be identical to the shell command\nmcp:\n%s\nshell:\n%s", bootMCP, bootShell)
-	}
-	// The token in the mcp bootstrap is single-use against the enroll handler.
-	tok := tokenRe.FindStringSubmatch(bootMCP)
+	// The token in the command is a live, single-use token.
+	tok := tokenRe.FindStringSubmatch(cmd)
 	if tok == nil {
-		t.Fatal("no token in the mcp bootstrap")
+		t.Fatal("no token in the mcp command")
 	}
 	if _, ok := f.tokens.Consume(tok[1]); !ok {
-		t.Error("the mcp bootstrap token must be a live token")
+		t.Error("the mcp command token must be a live token")
 	}
 }
 
@@ -695,7 +701,6 @@ func TestConnectAdvancedRejectsMCP(t *testing.T) {
 	}
 }
 
-// mcpBoot extracts the bootstrap command text from an mcp fragment.
 // fragCmd extracts the [data-cmd] command of an unescaped shell/PowerShell
 // token fragment.
 func fragCmd(t *testing.T, body string) string {
@@ -748,12 +753,13 @@ func TestConnectTokenPromptSharesToken(t *testing.T) {
 	}
 }
 
-func mcpBoot(t *testing.T, body string) string {
+// mcpCmd extracts the single setup command from an unescaped mcp fragment.
+func mcpCmd(t *testing.T, body string) string {
 	t.Helper()
-	start := strings.Index(body, `id="mcp-boot"`)
+	start := strings.Index(body, `id="mcp-cmd"`)
 	end := strings.Index(body, `</pre>`)
 	if start < 0 || end < 0 || end < start {
-		t.Fatalf("cannot locate the bootstrap block in:\n%s", body)
+		t.Fatalf("cannot locate the mcp command block in:\n%s", body)
 	}
 	seg := body[start:end]
 	if i := strings.Index(seg, ">"); i >= 0 {

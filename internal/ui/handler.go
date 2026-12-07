@@ -217,15 +217,13 @@ type connRow struct {
 	Requests int64
 }
 
-// mcpView backs the two-step MCP fragment: the bootstrap cert-fetch command
-// (shared with the shell flow), the `claude mcp add` registration for Claude
-// Code, the mcpServers JSON for file-configured clients, and the agent prompt
-// carrying the same token.
+// mcpView backs the MCP fragment: the single setup command (fetch certs +
+// register with Claude Code), the mcpServers JSON for file-configured
+// clients, and the agent prompt carrying the same token.
 type mcpView struct {
-	Bootstrap string
-	AddCmd    string
-	Config    string
-	Prompt    string
+	Cmd    string
+	Config string
+	Prompt string
 }
 
 // tokenView backs a shell/PowerShell token fragment: the command to run and
@@ -376,10 +374,9 @@ func (h *handler) connectToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if format == connect.FormatMCP {
 		h.render(w, http.StatusOK, "mcp", mcpView{
-			Bootstrap: params.TokenShell(),
-			AddCmd:    params.MCPAddCommand(),
-			Config:    params.MCPConfigJSON(),
-			Prompt:    prompt,
+			Cmd:    params.MCPCommand(),
+			Config: params.MCPConfigJSON(),
+			Prompt: prompt,
 		})
 		return
 	}

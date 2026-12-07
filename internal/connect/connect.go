@@ -251,17 +251,15 @@ const (
 #    (or $env:DOCKER_CONTEXT = "%[1]s" once per session).
 `
 
-	setupMCP = `# 1. Run the FIRST command at the bottom in bash or zsh (macOS/Linux), NOW: the enrollment
-#    token in it is one-time and expires in 5 minutes. It writes the CA certificate to
+	setupMCP = `# 1. Run the command at the bottom in bash or zsh (macOS/Linux), NOW: the enrollment token
+#    in it is one-time and expires in 5 minutes. It writes the CA certificate to
 #    ~/.agent-sandbox/%[1]s (or $AGENT_SANDBOX_DIR if exported — on a shared machine, export
-#    AGENT_SANDBOX_DIR first so your keys land in your own directory) and fetches a
-#    short-lived (~24h) client certificate and key with the one-time token. The next session
-#    needs a fresh command (the certs expire).
-# 2. Then run the SECOND command in the same shell (same AGENT_SANDBOX_DIR): it registers the
-#    mcp-server-docker MCP server for this project in Claude Code (it needs uvx from uv).
-#    Reload your MCP servers (restart the session or use /mcp) and use its Docker tools.
-#    The first command also created a docker context named "%[1]s" as a fallback:
-#    docker --context %[1]s <command>.
+#    AGENT_SANDBOX_DIR first so your keys land in your own directory), fetches a short-lived
+#    (~24h) client certificate and key with the token, and registers the mcp-server-docker
+#    MCP server "%[1]s" for this project in Claude Code (needs claude and uvx). The next
+#    session needs a fresh command (the certs expire).
+# 2. Reload your MCP servers (restart the session or use /mcp), then use the "%[1]s" MCP
+#    server's Docker tools for everything Docker.
 `
 )
 
@@ -277,7 +275,7 @@ func (p Params) TokenPrompt(f Format) (string, error) {
 	case FormatPowerShell:
 		setup, body = setupPowerShell, p.TokenPowerShell()
 	case FormatMCP:
-		setup, body = setupMCP, p.TokenShell()+"\n\n"+p.MCPAddCommand()
+		setup, body = setupMCP, p.MCPCommand()
 	default:
 		return "", fmt.Errorf("unknown format %q", f)
 	}
@@ -299,6 +297,27 @@ func (p Params) MCPAddCommand() string {
 	return fmt.Sprintf(
 		`claude mcp add %[1]s -e DOCKER_HOST=tcp://%[2]s:%[3]d -e DOCKER_TLS_VERIFY=1 -e DOCKER_CERT_PATH="%[4]s" -- uvx mcp-server-docker`,
 		p.Name, p.Host, p.Port, shellDir(p.Name))
+}
+
+// MCPCommand is the whole MCP setup as ONE command: write the CA, trade the
+// one-time token for a short-lived cert/key, then (re)register
+// mcp-server-docker for the current project in Claude Code. It does not need
+// the docker CLI on the agent machine. "claude mcp remove" first keeps a
+// re-run idempotent — the next session pastes a fresh command under the same
+// server name.
+func (p Params) MCPCommand() string {
+	d := shellDir(p.Name)
+	return fmt.Sprintf(
+		`%[5]s
+mkdir -p %[4]s \
+  && printf %%s '%[6]s' | base64 -d > %[4]s/ca.pem \
+  && curl -fsS -X POST --cacert %[4]s/ca.pem -H "Authorization: Bearer %[7]s" https://%[2]s:%[8]d/enroll | tar -xz -C %[4]s \
+  && (claude mcp remove %[1]s >/dev/null 2>&1 || true) \
+  && %[9]s \
+  && echo "agent-sandbox: MCP server '%[1]s'%[10]s registered for this project — reload MCP servers (/mcp or restart Claude Code) to use it" \
+  || echo "agent-sandbox: FAILED to set up MCP server '%[1]s' — is the sandbox reachable at %[2]s:%[8]d, is the token still valid (one-time, 5 minutes), and are claude and uvx installed? Ask for a fresh command."`,
+		p.Name, p.Host, p.Port, d, p.TokenExpiryNote(),
+		b64(p.CACert), p.Token, p.EnrollPort, p.MCPAddCommand(), p.labelSuffix())
 }
 
 // RenderToken produces the token-flow command text for one format. It needs
