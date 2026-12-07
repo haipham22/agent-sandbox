@@ -190,8 +190,12 @@ Requirements: Go 1.26+, Docker, Node.js 20+ with pnpm. Go dependencies:
 - [x] **M1** — supervisor, PKI, policy proxy, Dockerfile
 - [x] **M2** — owner page (vi/en): status, connections, revoke, clean up, recent connections, deny log
 - [x] **MCP** — MCP server over HTTP, one-time tokens, `npx` launcher
-- [ ] **M3** — SECURITY.md, multi-arch CI, GHCR image and npm release
+- [x] **M3** — [SECURITY.md](SECURITY.md), multi-arch CI, GHCR image and npm release
 - [ ] **M4** — Docker Desktop extension
+
+Found a security issue? Please report it privately via GitHub's
+[vulnerability reporting](https://github.com/haipham22/agent-sandbox/security/advisories/new) — see
+[SECURITY.md](SECURITY.md).
 
 ## License
 
