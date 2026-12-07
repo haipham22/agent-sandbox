@@ -1,0 +1,11 @@
+# build output
+/out/
+/sandboxd
+
+# local env
+.env
+
+# certificates must never be committed
+*.pem
+*.key
+*.csr
