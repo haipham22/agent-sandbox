@@ -79,7 +79,11 @@ Options: `--host-ip <ip>` (override the detected LAN IP), `--label <name>`
 (project label, shown per session under *Recent connections*),
 `--memory 6g`, `--verbose`, `--image <ref>`.
 
-### Access tokens: set up once, no token per session
+### Managing the sandbox's containers
+
+The owner page lists every container inside the sandbox (running and stopped), shows recent logs and CPU/memory per container, and can stop, start, restart or remove them. The list refreshes itself; logs and stats load on demand. This is the owner's trusted path — it talks to the sandbox's Docker daemon directly and is not limited by the agent-facing policy.
+
+## Access tokens: set up once, no token per session
 
 For a teammate or project that uses the sandbox every day, create an
 **access token** on the owner page (*Access tokens*: a label plus 1 week,

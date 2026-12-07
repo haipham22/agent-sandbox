@@ -24,6 +24,15 @@ function t(key) {
 
 /* Fill an element from the dictionary: data-i18n is a plain key;
  * data-msg-key is a template whose {placeholders} come from data-* attrs. */
+/* fillParams substitutes {placeholders} into a translated string (the dialog
+   confirm texts take a container name this way). */
+function fillParams(text, params) {
+  for (const [k, v] of Object.entries(params || {})) {
+    text = text.replaceAll('{' + k + '}', v);
+  }
+  return text;
+}
+
 function fillText(root) {
   document.documentElement.lang = currentLang;
   for (const el of root.querySelectorAll('[data-i18n]')) {
@@ -101,9 +110,9 @@ document.addEventListener('alpine:init', () => {
     title: '',
     text: '',
     _resolve: null,
-    ask(titleKey, textKey) {
-      this.title = t(titleKey);
-      this.text = t(textKey);
+    ask(titleKey, textKey, params) {
+      this.title = fillParams(t(titleKey), params);
+      this.text = fillParams(t(textKey), params);
       this.open = true;
       return new Promise((resolve) => { this._resolve = resolve; });
     },
@@ -169,9 +178,9 @@ async function copyText(text) {
 
 /* --- htmx hooks --- */
 
-document.body.addEventListener('htmx:afterSettle', refreshText);
+document.body.addEventListener('htmx:after:settle', refreshText);
 
-document.body.addEventListener('htmx:responseError', (e) => {
+document.body.addEventListener('htmx:response:error', (e) => {
   const sel = e.detail.elt.getAttribute('hx-target');
   const el = sel && document.querySelector(sel);
   if (!el) return;
@@ -187,12 +196,14 @@ document.body.addEventListener('htmx:responseError', (e) => {
 
 /* Replace hx-confirm's window.confirm with the Alpine-stored dialog. */
 document.body.addEventListener('htmx:confirm', (e) => {
-  const elt = e.detail.elt;
-  const titleKey = elt.getAttribute('data-confirm-title-key');
+  // htmx 4 moved the element into detail.ctx.sourceElement (detail.elt is gone).
+  const elt = (e.detail.ctx && e.detail.ctx.sourceElement) || e.target;
+  const titleKey = elt.getAttribute && elt.getAttribute('data-confirm-title-key');
   if (!titleKey) return;
+  const name = elt.getAttribute('data-confirm-name');
   e.preventDefault();
   Alpine.store('confirm')
-    .ask(titleKey, elt.getAttribute('data-confirm-text-key'))
+    .ask(titleKey, elt.getAttribute('data-confirm-text-key'), name ? { name } : null)
     .then((ok) => { if (ok) e.detail.issueRequest(true); });
 });
 
@@ -211,7 +222,7 @@ document.body.addEventListener('click', (e) => {
 });
 
 /* Prefill the custom field with the IP in use, unless the owner is typing. */
-document.body.addEventListener('htmx:afterSettle', (e) => {
+document.body.addEventListener('htmx:after:settle', (e) => {
   if (e.detail.target?.id !== 'ip-choices') return;
   const current = e.detail.target.querySelector('[data-current-ip]')?.getAttribute('data-current-ip');
   const input = document.getElementById('ip-input');
@@ -317,7 +328,8 @@ document.body.addEventListener('click', async (e) => {
 
 /* --- init --- */
 
-htmx.config.includeIndicatorStyles = false;
+// htmx 4 dropped includeIndicatorStyles (no styles are injected anymore).
+htmx.config.noSwap = [204, 304, '4xx', '5xx']; // keep JSON error bodies out of the fragments
 
 
 /* --- access tokens: create (expiry picker), list refresh, per-token revoke --- */
@@ -408,8 +420,9 @@ document.body.addEventListener('click', async (e) => {
 
 /* Polls failing (sandbox stopped, network gone) → say so instead of showing
    stale "running" tiles; the first successful request hides it again. */
-document.body.addEventListener('htmx:sendError', () => { document.getElementById('conn-lost').hidden = false; });
-document.body.addEventListener('htmx:afterRequest', (e) => {
+// htmx 4 collapses the network-error events into one htmx:error.
+document.body.addEventListener('htmx:error', () => { document.getElementById('conn-lost').hidden = false; });
+document.body.addEventListener('htmx:after:request', (e) => {
   if (e.detail.successful) document.getElementById('conn-lost').hidden = true;
 });
 
@@ -420,3 +433,14 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   document.getElementById('token-create').click();
 });
+
+/* Logs/stats panels load when their <details> opens. The native toggle event
+   does not bubble, so this listens in the capture phase; htmx's own
+   toggle[...] trigger spec is not used (it does not bind on injected rows). */
+document.body.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (d.tagName !== 'DETAILS' || !d.open || !d.dataset.panelUrl) return;
+  const box = d.querySelector('.ct-logs, .ct-stats');
+  if (!box) return;
+  htmx.ajax('GET', d.dataset.panelUrl, { target: box, swap: 'innerHTML' });
+}, true);

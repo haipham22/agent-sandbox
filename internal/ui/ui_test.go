@@ -64,7 +64,46 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 	})
 	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, r *http.Request) {
 		rec.add("/containers/json?all=" + r.URL.Query().Get("all"))
-		write(w, `[{"Id":"a"},{"Id":"b"}]`)
+		write(w, `[{"Id":"a","Names":["/alpha"],"Image":"nginx:alpine","State":"running",`+
+			`"Status":"Up 3 minutes","Created":1765000000,`+
+			`"Ports":[{"IP":"0.0.0.0","PublicPort":29310,"PrivatePort":80,"Type":"tcp"}]},`+
+			`{"Id":"b","Names":["/beta"],"Image":"redis:7-alpine","State":"exited",`+
+			`"Status":"Exited (0) 2 minutes ago","Created":1765000100}]`)
+	})
+	mux.HandleFunc("POST /containers/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
+		id, action := r.PathValue("id"), r.PathValue("action")
+		rec.add("POST /containers/" + id + "/" + action + " " + r.URL.RawQuery)
+		if id == "three04" {
+			w.WriteHeader(http.StatusNotModified) // docker: already in the wanted state
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /containers/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		rec.add("GET /containers/" + id + "/logs tail=" + r.URL.Query().Get("tail"))
+		if id == "gone" {
+			w.WriteHeader(http.StatusNotFound)
+			write(w, `{"message":"no such container"}`)
+			return
+		}
+		if id == "tty" { // TTY containers write raw bytes, no frames
+			_, _ = io.WriteString(w, "plain tty output\n<b>escaped?</b>")
+			return
+		}
+		frame := func(stream byte, payload string) []byte {
+			b := []byte{stream, 0, 0, 0, 0, 0, 0, byte(len(payload))}
+			return append(b, payload...)
+		}
+		body := frame(1, "out line\n")
+		body = append(body, frame(2, "err line\n")...)
+		_, _ = w.Write(body)
+	})
+	mux.HandleFunc("GET /containers/{id}/stats", func(w http.ResponseWriter, r *http.Request) {
+		rec.add("GET /containers/" + r.PathValue("id") + "/stats " + r.URL.RawQuery)
+		write(w, `{"cpu_stats":{"cpu_usage":{"total_usage":140},"system_cpu_usage":6000,"online_cpus":2},`+
+			`"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":5000},`+
+			`"memory_stats":{"usage":300,"limit":400,"stats":{"inactive_file":100,"cache":0}}}`)
 	})
 	mux.HandleFunc("/images/json", func(w http.ResponseWriter, r *http.Request) {
 		rec.add("/images/json")
@@ -77,7 +116,7 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 			`"Volumes":[{"UsageData":{"Size":5}},{"UsageData":null},{}]}`)
 	})
 	mux.HandleFunc("DELETE /containers/{id}", func(w http.ResponseWriter, r *http.Request) {
-		rec.add("DELETE /containers/" + r.PathValue("id") + " force=" + r.URL.Query().Get("force"))
+		rec.add("DELETE /containers/" + r.PathValue("id") + " force=" + r.URL.Query().Get("force") + " v=" + r.URL.Query().Get("v"))
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /containers/prune", func(w http.ResponseWriter, r *http.Request) {
@@ -488,7 +527,7 @@ func TestCleanPrunesEverything(t *testing.T) {
 	// Every container — running ones included — is force-removed first (a
 	// bare system prune leaves running containers), then the prune sequence
 	// of `docker system prune -af --volumes`.
-	wantOrder := []string{"DELETE /containers/a force=1", "DELETE /containers/b force=1",
+	wantOrder := []string{"DELETE /containers/a force=1 v=1", "DELETE /containers/b force=1 v=1",
 		"/containers/prune", "/networks/prune", "/images/prune", "/volumes/prune"}
 	pos := 0
 	for _, want := range wantOrder {
@@ -887,7 +926,7 @@ func TestStaticServed(t *testing.T) {
 	page := w.Body.String()
 	for _, want := range []string{
 		"/static/lib/tailwind-4.3.5.browser.js",
-		"/static/lib/htmx-2.0.4.min.js",
+		"/static/lib/htmx-4.0.2.min.js",
 		"/static/lib/alpine-3.14.9.min.js",
 		`hx-get="/api/status"`,
 		`hx-post="/api/hostip"`,
@@ -900,7 +939,7 @@ func TestStaticServed(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
-		"/static/lib/htmx-2.0.4.min.js",
+		"/static/lib/htmx-4.0.2.min.js",
 		"/static/lib/alpine-3.14.9.min.js",
 		"/static/lib/tailwind-4.3.5.browser.js",
 		"/static/app.js",

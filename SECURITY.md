@@ -35,6 +35,10 @@ user.
    kills every MCP session and every pending token immediately. Nothing on
    the agent machine outlives a revoke.
 
+## The owner page is a trusted path
+
+The owner UI talks to the sandbox's inner Docker daemon over its unix socket directly, bypassing the policy proxy that constrains agents. Whoever can open the owner page can stop, restart or remove any container in the sandbox and read their logs — this is why the page binds to localhost (or an explicit `--allow-hosts` IP) and refuses cross-site requests. The agent-side policy never applies to it.
+
 ## Long-lived access tokens
 
 Access tokens (owner page → *Access tokens*, or `token --expires`) are

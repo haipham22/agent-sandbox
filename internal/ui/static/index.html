@@ -7,6 +7,20 @@
 <title>agent-sandbox</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M8 12h16v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2z' fill='white'/%3E%3Cpath d='M11 9h10v3H11z' fill='white' opacity='.7'/%3E%3C/svg%3E">
 <script src="/static/lib/tailwind-4.3.5.browser.js"></script>
+<style type="text/tailwindcss">
+  /* Semantic component classes for the page — Tailwind nesting via @apply,
+     so templates stay readable instead of repeating utility soup. */
+  @layer components {
+    .card { @apply bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5; }
+    .row-line { @apply flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-700 py-1.5; }
+    .ct-btn { @apply px-2 py-0.5 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-600 hover:bg-slate-600 hover:border-slate-600 hover:text-white cursor-pointer; }
+    .ct-btn-danger { @apply border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white; }
+    .ct-muted { @apply text-xs text-slate-500 dark:text-slate-400; }
+    .ct-panel { @apply w-full border border-slate-200 dark:border-slate-700 rounded-lg; }
+    .ct-summary { @apply px-3 py-1.5 text-xs font-semibold cursor-pointer select-none; }
+    .ct-logs { @apply m-2 mt-0 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-64 overflow-auto; }
+  }
+</style>
 <style>
   /* One visible keyboard focus ring for every control, and placeholders that
      meet AA (Tailwind's default placeholder is a 50% text mix). */
@@ -43,6 +57,17 @@
     <div id="status-body" hx-get="/api/status" hx-trigger="load, every 5s" hx-swap="innerHTML">
       <p class="text-sm text-slate-500 dark:text-slate-400 m-0" data-i18n="status.loading"></p>
     </div>
+  </section>
+
+  <section class="card">
+    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="containers.title"></h2>
+    <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="containers.desc"></p>
+    <div id="containers-body" hx-get="/api/containers"
+      hx-trigger="load, every 5s [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)], sandbox-refresh from:body"
+      hx-swap="innerMorph">
+      <p class="text-sm text-slate-500 dark:text-slate-400 m-0" data-i18n="containers.loading"></p>
+    </div>
+    <p id="containers-msg" class="m-0 mt-2 min-h-5 text-sm"></p>
   </section>
 
   <section class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5" x-data="{copied: false, copyFailed: false}">
@@ -205,7 +230,7 @@
   </div>
 </dialog>
 
-<script src="/static/lib/htmx-2.0.4.min.js"></script>
+<script src="/static/lib/htmx-4.0.2.min.js"></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/lib/alpine-3.14.9.min.js" defer></script>
 </body>

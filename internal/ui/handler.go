@@ -169,6 +169,11 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/denylog", h.denylog)
 	mux.HandleFunc("GET /api/connections", h.connections)
 	mux.HandleFunc("GET /api/hostips", h.hostIPChoices)
+	mux.HandleFunc("GET /api/containers", h.containers)
+	mux.HandleFunc("POST /api/containers/{id}/{action}", h.containerAction)
+	mux.HandleFunc("DELETE /api/containers/{id}", h.containerRemove)
+	mux.HandleFunc("GET /api/containers/{id}/logs", h.containerLogs)
+	mux.HandleFunc("GET /api/containers/{id}/stats", h.containerStats)
 	mux.HandleFunc("GET /api/tokens", h.tokensList)
 	mux.HandleFunc("POST /api/tokens", h.tokenCreate)
 	mux.HandleFunc("DELETE /api/tokens", h.tokenRevoke)
@@ -255,7 +260,7 @@ type msgView struct {
 	Key string
 	Err bool
 	// Parameters the page's dictionary substitutes into the message.
-	IP, Size, C, I, V, N string
+	IP, Size, C, I, V, N, Name string
 }
 
 type denyRow struct {

@@ -93,7 +93,8 @@
 {{- if .C}} data-c="{{.C}}"{{end}}
 {{- if .I}} data-i="{{.I}}"{{end}}
 {{- if .V}} data-v="{{.V}}"{{end}}
-{{- if .N}} data-n="{{.N}}"{{end}}></span>{{end}}
+{{- if .N}} data-n="{{.N}}"{{end}}
+{{- if .Name}} data-name="{{.Name}}"{{end}}></span>{{end}}
 
 {{define "oobResponse"}}{{template "msg" .Msg}}{{template "oobStatus" .Status}}{{end}}
 
@@ -113,3 +114,47 @@
   <td class="py-1.5 px-2 text-sm tabular-nums">{{.Requests}}</td>
 </tr>
 {{end}}{{end}}
+
+{{/* Containers: the owner manages the inner daemon's containers. Rows are
+     re-polled every 5s unless a logs/stats panel is open (trigger filter in
+     index.html). Action buttons confirm via the shared Alpine dialog. */}}
+{{define "containers"}}{{if not .Up}}<span class="text-sm text-red-600 dark:text-red-400" data-i18n="containers.down"></span>
+{{else}}{{range .Rows}}<div class="row-line">
+  <span class="inline-block w-2 h-2 rounded-full {{if .Running}}bg-emerald-500{{else}}bg-slate-400 dark:bg-slate-600{{end}}" title="{{.State}}"></span>
+  <span class="font-mono text-sm font-semibold">{{.Name}}</span>
+  <span class="font-mono ct-muted truncate max-w-[14rem]" title="{{.Image}}">{{.Image}}</span>
+  <span class="ct-muted">{{.Status}}</span>
+  {{if .Ports}}<span class="font-mono ct-muted break-all">{{.Ports}}</span>{{end}}
+  <time class="ct-muted" datetime="{{.Created}}"></time>
+  <span class="ml-auto flex items-center gap-1.5">
+    {{if .Running}}<button type="button" hx-post="/api/containers/{{.ID}}/stop" hx-target="#containers-msg" hx-swap="innerHTML"
+      hx-disable="this" hx-confirm=" " data-confirm-title-key="containers.stopTitle" data-confirm-text-key="containers.stopText" data-confirm-name="{{.Name}}"
+      class="ct-btn" data-i18n="containers.stop"></button>
+    <button type="button" hx-post="/api/containers/{{.ID}}/restart" hx-target="#containers-msg" hx-swap="innerHTML"
+      hx-disable="this" hx-confirm=" " data-confirm-title-key="containers.restartTitle" data-confirm-text-key="containers.restartText" data-confirm-name="{{.Name}}"
+      class="ct-btn" data-i18n="containers.restart"></button>
+    {{else}}<button type="button" hx-post="/api/containers/{{.ID}}/start" hx-target="#containers-msg" hx-swap="innerHTML"
+      hx-disable="this" class="ct-btn" data-i18n="containers.start"></button>{{end}}
+    <button type="button" hx-delete="/api/containers/{{.ID}}" hx-target="#containers-msg" hx-swap="innerHTML"
+      hx-disable="this" hx-confirm=" " data-confirm-title-key="containers.removeTitle" data-confirm-text-key="containers.removeText" data-confirm-name="{{.Name}}"
+      class="ct-btn ct-btn-danger" data-i18n="containers.remove"></button>
+  </span>
+  <details class="ct-panel" data-panel-url="/api/containers/{{.ID}}/logs?tail=200">
+    <summary class="ct-summary" data-i18n="containers.logs"></summary>
+    <div class="ct-logs" tabindex="0"><span class="ct-muted" data-i18n="containers.logsHint"></span></div>
+    <div class="px-3 pb-2 -mt-1"><button type="button" hx-get="/api/containers/{{.ID}}/logs?tail=200" hx-target="find .ct-logs" hx-swap="innerHTML"
+      hx-disable="this" class="ct-btn" data-i18n="containers.logsRefresh"></button></div>
+  </details>
+  {{if .Running}}<details class="ct-panel" data-panel-url="/api/containers/{{.ID}}/stats">
+    <summary class="ct-summary" data-i18n="containers.stats"></summary>
+    <div class="ct-stats m-2 mt-0 text-sm tabular-nums"><span class="ct-muted" data-i18n="containers.statsHint"></span></div>
+  </details>{{end}}
+</div>{{else}}<span class="ct-muted text-sm" data-i18n="containers.none"></span>{{end}}{{end}}{{end}}
+
+{{define "containerLogs"}}<pre class="m-0 whitespace-pre-wrap break-all">{{.Text}}</pre>{{if .Truncated}}<p class="m-0 mt-1 text-xs text-slate-500 dark:text-slate-400" data-i18n="containers.logsTruncated"></p>{{end}}{{end}}
+
+{{define "containerStats"}}<dl class="grid grid-cols-3 gap-2 m-0">
+  <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.cpu"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.CPU}}</dd></div>
+  <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.mem"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.MemUsed}} / {{.MemLimit}}</dd></div>
+  <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.memPct"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.MemPct}}</dd></div>
+</dl>{{end}}

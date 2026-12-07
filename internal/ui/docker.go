@@ -4,13 +4,16 @@
 package ui
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -206,6 +209,161 @@ func (c *dockerClient) prune(ctx context.Context) (*pruneResult, error) {
 	res.VolumeBytes = vp.SpaceReclaimed
 
 	return &res, nil
+}
+
+// --- containers (the owner's Containers section) ---
+
+// dockerContainer is one row of GET /containers/json, reduced to what the
+// Containers section shows.
+type dockerContainer struct {
+	ID      string       `json:"Id"`
+	Names   []string     `json:"Names"` // each entry carries a leading "/"
+	Image   string       `json:"Image"`
+	State   string       `json:"State"`  // created|running|paused|restarting|exited|dead
+	Status  string       `json:"Status"` // dockerd's own one-liner, e.g. "Up 3 minutes"
+	Created int64        `json:"Created"`
+	Ports   []dockerPort `json:"Ports"`
+}
+
+type dockerPort struct {
+	IP          string `json:"IP"`
+	PrivatePort int    `json:"PrivatePort"`
+	PublicPort  int    `json:"PublicPort"`
+	Type        string `json:"Type"`
+}
+
+// listContainers returns every container of the inner daemon, running or not.
+func (c *dockerClient) listContainers(ctx context.Context) ([]dockerContainer, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var out []dockerContainer
+	if err := c.getJSON(ctx, "/containers/json?all=1", &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// containerLogs fetches the last tail lines of a container's stdout+stderr.
+// The body is capped at 1 MiB; truncated reports that the cap cut it short.
+// Stopped containers log too — docker keeps their logs until removal.
+func (c *dockerClient) containerLogs(ctx context.Context, id string, tail int) (string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	path := "/containers/" + url.PathEscape(id) + "/logs?stdout=1&stderr=1&tail=" + strconv.Itoa(tail)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
+	if err != nil {
+		return "", false, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", false, fmt.Errorf("GET %s: status %d: %s", path, resp.StatusCode, body)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", false, err
+	}
+	return demuxLogFrames(raw), len(raw) == 1<<20, nil
+}
+
+// demuxLogFrames unwraps Docker's 8-byte stream frames ([type, 0, 0, 0, len
+// BE]) into plain text, same as the MCP path. A TTY container writes raw
+// bytes with no frames — anything that does not look like a frame header
+// passes through unchanged, and a body cut mid-frame by the read cap keeps
+// its trailing bytes.
+func demuxLogFrames(b []byte) string {
+	if len(b) < 8 || b[0] > 2 || b[1] != 0 || b[2] != 0 || b[3] != 0 {
+		return string(b)
+	}
+	var out bytes.Buffer
+	for len(b) >= 8 {
+		n := int(binary.BigEndian.Uint32(b[4:8]))
+		b = b[8:]
+		if n > len(b) { // truncated mid-frame by the 1 MiB cap
+			out.Write(b)
+			break
+		}
+		out.Write(b[:n])
+		b = b[n:]
+	}
+	return out.String()
+}
+
+// dockerStats is one sample of GET /containers/{id}/stats?stream=false,
+// reduced to the CPU and memory fields the section shows.
+type dockerStats struct {
+	CPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		SystemCPUUsage uint64 `json:"system_cpu_usage"`
+		OnlineCPUs     uint64 `json:"online_cpus"`
+	} `json:"cpu_stats"`
+	PreCPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		SystemCPUUsage uint64 `json:"system_cpu_usage"`
+	} `json:"precpu_stats"`
+	MemoryStats struct {
+		Usage uint64 `json:"usage"`
+		Limit uint64 `json:"limit"`
+		Stats struct {
+			InactiveFile uint64 `json:"inactive_file"` // cgroup v2
+			Cache        uint64 `json:"cache"`         // cgroup v1
+		} `json:"stats"`
+	} `json:"memory_stats"`
+}
+
+func (c *dockerClient) containerStats(ctx context.Context, id string) (*dockerStats, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var s dockerStats
+	if err := c.getJSON(ctx, "/containers/"+url.PathEscape(id)+"/stats?stream=false", &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// containerAction stops, starts or restarts a container. Docker answers 304
+// when the container is already in the wanted state and 404 when it vanished
+// in the meantime — both count as done.
+func (c *dockerClient) containerAction(ctx context.Context, id, action string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	path := "/containers/" + url.PathEscape(id) + "/" + action
+	if action == "stop" || action == "restart" {
+		path += "?t=10"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker"+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch {
+	case resp.StatusCode == http.StatusNotModified, resp.StatusCode == http.StatusNotFound:
+		return nil
+	case resp.StatusCode >= 300:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("POST %s: status %d: %s", path, resp.StatusCode, body)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	return nil
+}
+
+// removeContainer force-removes a container and its anonymous volumes.
+func (c *dockerClient) removeContainer(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.delete(ctx, "/containers/"+url.PathEscape(id)+"?force=1&v=1")
 }
 
 // --- plumbing ---
