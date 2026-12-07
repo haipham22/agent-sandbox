@@ -45,10 +45,10 @@ func rotateCmd(hostIPFlag string) {
 	}
 	host := hostIPFlag
 	if host == "" {
-		host = cfg.hostIP
+		host = cfg.HostIP
 	}
 
-	store := pki.NewStore(cfg.dataDir)
+	store := pki.NewStore(cfg.DataDir)
 	if err := store.Rotate(host); err != nil {
 		fatalf("rotate failed: %v", err)
 	}
@@ -56,7 +56,7 @@ func rotateCmd(hostIPFlag string) {
 	if err != nil {
 		fatalf("%v", err)
 	}
-	fmt.Printf("sandboxd: rotated the certificate set in %s\n", cfg.dataDir)
+	fmt.Printf("sandboxd: rotated the certificate set in %s\n", cfg.DataDir)
 	fmt.Printf("  new CA:      sha256 %s\n", info.CAFingerprint)
 	fmt.Printf("  server SANs: %s\n", strings.Join(info.ServerSANs, ", "))
 	fmt.Printf("  client cert: CN=%s, valid until %s\n", info.ClientCN, info.ClientNotAfter.Format("2006-01-02"))

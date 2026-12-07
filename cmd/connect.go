@@ -50,13 +50,13 @@ func connectCmd(formatFlag, hostIPFlag string) {
 	}
 	host := hostIPFlag
 	if host == "" {
-		host = cfg.hostIP
+		host = cfg.HostIP
 	}
 	if host == "" {
 		host = "127.0.0.1"
 	}
 
-	store := pki.NewStore(cfg.dataDir)
+	store := pki.NewStore(cfg.DataDir)
 	if err := store.Load(); err != nil {
 		fatalf("no certificates to hand out (run `sandboxd serve` first): %v", err)
 	}
@@ -65,10 +65,10 @@ func connectCmd(formatFlag, hostIPFlag string) {
 		fatalf("%v", err)
 	}
 	out, err := connect.Params{
-		Name:       cfg.name,
+		Name:       cfg.Name,
 		Host:       host,
-		Port:       cfg.apiPort,
-		PortRange:  fmt.Sprintf("%d-%d", cfg.portMin, cfg.portMax),
+		Port:       cfg.APIPort,
+		PortRange:  fmt.Sprintf("%d-%d", cfg.PortMin, cfg.PortMax),
 		CACert:     ca,
 		ClientCert: cert,
 		ClientKey:  key,

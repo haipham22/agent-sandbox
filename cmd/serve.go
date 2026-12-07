@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/haipham22/govern/graceful"
+	govlog "github.com/haipham22/govern/log"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -57,10 +58,10 @@ func serve() {
 	if err != nil {
 		fatalf("%v", err)
 	}
-	logger := newLogger(cfg.logLevel)
+	logger := newLogger(cfg.LogLevel)
 	defer func() { _ = logger.Sync() }()
-	logger.Infow("starting sandbox", "name", cfg.name, "api", cfg.apiPort, "enroll", cfg.enrollPort,
-		"mcp", cfg.mcpPort, "ui", cfg.uiPort, "data", cfg.dataDir)
+	logger.Infow("starting sandbox", "name", cfg.Name, "api", cfg.APIPort, "enroll", cfg.EnrollPort,
+		"mcp", cfg.MCPPort, "ui", cfg.UIPort, "data", cfg.DataDir)
 
 	// The manager owns every long-running piece: SIGINT/SIGTERM or the first
 	// failure cancels its context, each piece stops on ctx.Done(), and the
@@ -69,8 +70,8 @@ func serve() {
 	m := graceful.NewManager(context.Background(), graceful.WithLogger(logger))
 	ctx := m.Context()
 
-	store := pki.NewStore(cfg.dataDir)
-	if err := store.Ensure(cfg.hostIP); err != nil {
+	store := pki.NewStore(cfg.DataDir)
+	if err := store.Ensure(cfg.HostIP); err != nil {
 		logger.Fatalw("certificates", "error", err)
 	}
 
@@ -78,9 +79,9 @@ func serve() {
 	// logs` on the sandbox container shows what the daemon is doing. It gets a
 	// SIGTERM when ctx is canceled.
 	sup, err := supervisor.Start(ctx, supervisor.Options{
-		DockerdBin:  cfg.dockerdBin,
-		InnerSocket: cfg.innerSocket,
-		DockerRoot:  cfg.dockerRoot,
+		DockerdBin:  cfg.DockerdBin,
+		InnerSocket: cfg.InnerSocket,
+		DockerRoot:  cfg.DockerRoot,
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
 	})
@@ -121,60 +122,60 @@ func serve() {
 	// mTLS policy proxy — the only way into the inner daemon, for the docker
 	// CLI over the network and for the MCP server in-process.
 	px := proxy.New(proxy.Options{
-		InnerSocket: cfg.innerSocket,
-		Policy:      policy.Config{PortMin: cfg.portMin, PortMax: cfg.portMax},
+		InnerSocket: cfg.InnerSocket,
+		Policy:      policy.Config{PortMin: cfg.PortMin, PortMax: cfg.PortMax},
 		LogOutput:   os.Stdout,
 	})
-	serveHTTP(m, logger, "policy proxy (mTLS)", cfg.apiPort, store.TLSConfig(), px)
+	serveHTTP(m, logger, "policy proxy (mTLS)", cfg.APIPort, store.TLSConfig(), px)
 
 	// One-time tokens (enrollment + quick MCP unlock) and long-lived access
 	// tokens (hashed, persisted in the state volume so restarts keep the
 	// team's access intact).
 	tokens := enroll.NewTokenStore(enroll.DefaultTokenTTL)
-	persistentTokens := enroll.NewPersistentStore(cfg.dataDir)
+	persistentTokens := enroll.NewPersistentStore(cfg.DataDir)
 
 	// Enrollment: TLS with the same server chain, no client certificate —
 	// the bearer token authenticates. Serves exactly POST /enroll.
-	serveHTTP(m, logger, "enrollment (TLS)", cfg.enrollPort, store.EnrollTLSConfig(),
+	serveHTTP(m, logger, "enrollment (TLS)", cfg.EnrollPort, store.EnrollTLSConfig(),
 		enroll.Handler(enroll.Options{Store: store, Tokens: tokens, Logger: logger}))
 
 	// MCP over plain HTTP on the LAN (owner's choice: the agent machine
 	// installs nothing). Sessions unlock with a one-time token; every tool
 	// call is replayed through the policy proxy above.
 	mcp := mcpserver.New(mcpserver.Options{
-		Name:       cfg.name,
+		Name:       cfg.Name,
 		Version:    version,
 		Tokens:     tokens,
 		Persistent: persistentTokens,
 		Docker:     px,
-		APIPort:    cfg.apiPort,
-		CertDir:    cfg.dataDir,
+		APIPort:    cfg.APIPort,
+		CertDir:    cfg.DataDir,
 		HostIP: func() string {
 			if ip := store.HostIP(); ip != "" {
 				return ip
 			}
 			return "127.0.0.1"
 		},
-		PortMin: cfg.portMin,
-		PortMax: cfg.portMax,
+		PortMin: cfg.PortMin,
+		PortMax: cfg.PortMax,
 		Logger:  logger,
 	})
 	mcpMux := http.NewServeMux()
 	mcpMux.Handle("/mcp", mcp)
-	serveHTTP(m, logger, "MCP (HTTP)", cfg.mcpPort, nil, mcpMux)
+	serveHTTP(m, logger, "MCP (HTTP)", cfg.MCPPort, nil, mcpMux)
 
 	// Owner UI, plain HTTP; the container publishes it on 127.0.0.1 only.
-	serveHTTP(m, logger, "web UI", cfg.uiPort, nil, ui.Handler(ui.Options{
-		Name:              cfg.name,
-		HostIP:            cfg.hostIP,
+	serveHTTP(m, logger, "web UI", cfg.UIPort, nil, ui.Handler(ui.Options{
+		Name:              cfg.Name,
+		HostIP:            cfg.HostIP,
 		HostIPCandidates:  ui.ParseHostIPCandidates(os.Getenv("SANDBOX_HOST_IP_CANDIDATES")),
-		Port:              cfg.apiPort,
-		EnrollPort:        cfg.enrollPort,
-		MCPPort:           cfg.mcpPort,
-		PortMin:           cfg.portMin,
-		PortMax:           cfg.portMax,
+		Port:              cfg.APIPort,
+		EnrollPort:        cfg.EnrollPort,
+		MCPPort:           cfg.MCPPort,
+		PortMin:           cfg.PortMin,
+		PortMax:           cfg.PortMax,
 		Store:             store,
-		InnerSocket:       cfg.innerSocket,
+		InnerSocket:       cfg.InnerSocket,
 		DenyLog:           px.DenyLog,
 		RecentConnections: px.RecentConnections,
 		Tokens:            tokens,
@@ -214,27 +215,22 @@ func serveHTTP(m *graceful.Manager, logger *zap.SugaredLogger, name string, port
 	})
 }
 
-// newLogger is the one logger of serve: zap underneath, JSON lines on stdout
-// in log/slog's shape — "time" (RFC3339Nano), "level" (DEBUG/INFO/WARN/
-// ERROR), "msg", then the key/value pairs — so the output reads like any slog
-// service. An unknown level falls back to info.
+// newLogger is the one logger of serve: govern/log (zap) with JSON lines on
+// stdout in log/slog's shape — "time" (RFC3339Nano), "level" (DEBUG/INFO/
+// WARN/ERROR), "msg", then the key/value pairs — so the output reads like any
+// slog service. An unknown level falls back to info.
 func newLogger(level string) *zap.SugaredLogger {
-	lvl := zapcore.InfoLevel
-	_ = lvl.UnmarshalText([]byte(level))
-	enc := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
-		TimeKey:        "time",
-		LevelKey:       "level",
-		MessageKey:     "msg",
-		StacktraceKey:  "stacktrace",
-		NameKey:        zapcore.OmitKey,
-		CallerKey:      zapcore.OmitKey,
-		FunctionKey:    zapcore.OmitKey,
-		LineEnding:     zapcore.DefaultLineEnding,
-		EncodeTime:     zapcore.RFC3339NanoTimeEncoder,
-		EncodeLevel:    zapcore.CapitalLevelEncoder,
-		EncodeDuration: zapcore.StringDurationEncoder,
-	})
-	return zap.New(zapcore.NewCore(enc, zapcore.Lock(os.Stdout), lvl)).Sugar()
+	return govlog.New(
+		govlog.WithEncoding("json"),
+		govlog.WithLevelString(level),
+		govlog.WithTimeFormat(time.RFC3339Nano),
+		govlog.WithTimeKey("time"),
+		govlog.WithLevelKey("level"),
+		govlog.WithMessageKey("msg"),
+		govlog.WithNameKey(zapcore.OmitKey),
+		govlog.WithCallerKey(zapcore.OmitKey),
+		govlog.WithStacktraceKey("stacktrace"),
+	)
 }
 
 // fatalf reports a CLI error on stderr and exits 1.

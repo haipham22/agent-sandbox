@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	govconf "github.com/haipham22/govern/config"
 	"github.com/spf13/cobra"
 )
 
@@ -45,76 +46,42 @@ func main() {
 
 // --- configuration ---
 
+// sandboxConfig is loaded flat from the environment with govern/config:
+// a field's variable name is its mapstructure tag uppercased (SANDBOX_*
+// variables), defaults live in `default:"..."` tags, and invalid values
+// come back as errors instead of being silently ignored.
 type config struct {
-	name        string
-	hostIP      string
-	portMin     int
-	portMax     int
-	apiPort     int
-	enrollPort  int
-	mcpPort     int
-	uiPort      int
-	logLevel    string
-	dataDir     string
-	dockerRoot  string
-	innerSocket string
-	dockerdBin  string
+	Name        string `mapstructure:"sandbox_name" default:"sandbox"`
+	HostIP      string `mapstructure:"sandbox_host_ip"`
+	APIPort     int    `mapstructure:"sandbox_api_port" default:"2376"`
+	EnrollPort  int    `mapstructure:"sandbox_enroll_port" default:"2377"`
+	MCPPort     int    `mapstructure:"sandbox_mcp_port" default:"2378"`
+	UIPort      int    `mapstructure:"sandbox_ui_port" default:"8080"`
+	PortMin     int    `mapstructure:"-"`
+	PortMax     int    `mapstructure:"-"`
+	PortRange   string `mapstructure:"sandbox_port_range" default:"29300-29399"`
+	LogLevel    string `mapstructure:"sandbox_log_level" default:"info"`
+	DataDir     string `mapstructure:"sandbox_data_dir" default:"/var/lib/agent-sandbox"`
+	DockerRoot  string `mapstructure:"sandbox_docker_root" default:"/var/lib/docker"`
+	InnerSocket string `mapstructure:"sandbox_inner_socket" default:"/run/inner/docker.sock"`
+	DockerdBin  string `mapstructure:"sandbox_dockerd_bin" default:"dockerd"`
 }
 
-func loadConfig() (config, error) {
-	c := config{
-		name:        envStr("SANDBOX_NAME", "sandbox"),
-		hostIP:      strings.TrimSpace(os.Getenv("SANDBOX_HOST_IP")),
-		apiPort:     2376,
-		uiPort:      8080,
-		dataDir:     envStr("SANDBOX_DATA_DIR", "/var/lib/agent-sandbox"),
-		dockerRoot:  envStr("SANDBOX_DOCKER_ROOT", "/var/lib/docker"),
-		innerSocket: envStr("SANDBOX_INNER_SOCKET", "/run/inner/docker.sock"),
-		dockerdBin:  envStr("SANDBOX_DOCKERD_BIN", "dockerd"),
-		logLevel:    envStr("SANDBOX_LOG_LEVEL", "info"),
-	}
-	var err error
-	if c.apiPort, err = envInt("SANDBOX_API_PORT", 2376); err != nil {
-		return c, err
-	}
-	if c.uiPort, err = envInt("SANDBOX_UI_PORT", 8080); err != nil {
-		return c, err
-	}
-	if c.enrollPort, err = envInt("SANDBOX_ENROLL_PORT", 2377); err != nil {
-		return c, err
-	}
-	if c.mcpPort, err = envInt("SANDBOX_MCP_PORT", 2378); err != nil {
-		return c, err
-	}
-	if c.portMin, c.portMax, err = parsePortRange(envStr("SANDBOX_PORT_RANGE", "29300-29399")); err != nil {
-		return c, err
-	}
-	if c.name == "" {
-		return c, errors.New("SANDBOX_NAME must not be empty")
-	}
-	return c, nil
-}
-
-func envStr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}
-
-func envInt(key string, def int) (int, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return def, nil
-	}
-	n, err := strconv.Atoi(v)
+func loadConfig() (*config, error) {
+	cfg, err := govconf.LoadFlat[config]()
 	if err != nil {
-		return 0, fmt.Errorf("%s=%q is not an integer", key, v)
+		return nil, err
 	}
-	return n, nil
+	if cfg.Name == "" {
+		return nil, errors.New("SANDBOX_NAME must not be empty")
+	}
+	if cfg.PortMin, cfg.PortMax, err = parsePortRange(cfg.PortRange); err != nil {
+		return nil, err
+	}
+	cfg.HostIP = strings.TrimSpace(cfg.HostIP)
+	return cfg, nil
 }
 
-// parsePortRange parses "29300-29399".
 func parsePortRange(s string) (int, int, error) {
 	loStr, hiStr, ok := strings.Cut(s, "-")
 	if !ok {

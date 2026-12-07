@@ -48,25 +48,25 @@ func statusCmd(hostIPFlag string) {
 	}
 	host := hostIPFlag
 	if host == "" {
-		host = cfg.hostIP
+		host = cfg.HostIP
 	}
-	store := pki.NewStore(cfg.dataDir)
+	store := pki.NewStore(cfg.DataDir)
 	info, err := store.Status(host)
 	if err != nil {
 		var missing *pki.MissingFilesError
 		if errors.As(err, &missing) {
-			fatalf("no certificate set in %s yet (%v) — run `sandboxd serve` once", cfg.dataDir, err)
+			fatalf("no certificate set in %s yet (%v) — run `sandboxd serve` once", cfg.DataDir, err)
 		}
 		fatalf("%v", err)
 	}
 	out, err := json.MarshalIndent(map[string]any{
-		"name":       cfg.name,
-		"dataDir":    cfg.dataDir,
+		"name":       cfg.Name,
+		"dataDir":    cfg.DataDir,
 		"hostIP":     host,
-		"apiPort":    cfg.apiPort,
-		"uiPort":     cfg.uiPort,
-		"portRange":  fmt.Sprintf("%d-%d", cfg.portMin, cfg.portMax),
-		"dockerRoot": cfg.dockerRoot,
+		"apiPort":    cfg.APIPort,
+		"uiPort":     cfg.UIPort,
+		"portRange":  fmt.Sprintf("%d-%d", cfg.PortMin, cfg.PortMax),
+		"dockerRoot": cfg.DockerRoot,
 		"certificates": map[string]any{
 			"caFingerprint":  info.CAFingerprint,
 			"caNotAfter":     info.CANotAfter,
