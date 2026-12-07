@@ -214,11 +214,12 @@ func serve() {
 	}()
 
 	// mTLS policy proxy.
-	api := &http.Server{Handler: proxy.New(proxy.Options{
+	px := proxy.New(proxy.Options{
 		InnerSocket: cfg.innerSocket,
 		Policy:      policy.Config{PortMin: cfg.portMin, PortMax: cfg.portMax},
 		LogOutput:   os.Stdout,
-	})}
+	})
+	api := &http.Server{Handler: px}
 	apiLn, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.apiPort))
 	if err != nil {
 		log.Fatalf("sandboxd: listen :%d: %v", cfg.apiPort, err)
@@ -233,8 +234,15 @@ func serve() {
 
 	// Owner UI, plain HTTP; the container publishes it on 127.0.0.1 only.
 	uiSrv := &http.Server{Handler: ui.Handler(ui.Options{
-		Name:        cfg.name,
-		InnerSocket: cfg.innerSocket,
+		Name:              cfg.name,
+		HostIP:            cfg.hostIP,
+		Port:              cfg.apiPort,
+		PortMin:           cfg.portMin,
+		PortMax:           cfg.portMax,
+		Store:             store,
+		InnerSocket:       cfg.innerSocket,
+		DenyLog:           px.DenyLog,
+		RecentConnections: px.RecentConnections,
 	})}
 	uiLn, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.uiPort))
 	if err != nil {

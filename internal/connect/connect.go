@@ -113,7 +113,7 @@ $D="%[1]s"; New-Item -ItemType Directory -Force $D | Out-Null; %[5]s; %[6]s; %[7
 func (p Params) Agent() string {
 	return fmt.Sprintf(
 		`# Docker sandbox for AI agents
-# You have been handed an isolated Docker daemon ("sandbox %[1]s") reachable at %[2]s:%[3]d over mTLS.
+# You have been handed an isolated Docker daemon ("%[1]s") reachable at %[2]s:%[3]d over mTLS.
 #
 # How to use it:
 # 1. Run the shell command at the bottom in bash or zsh (macOS/Linux). It writes the client

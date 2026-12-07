@@ -94,6 +94,7 @@ func TestRenderAgentGolden(t *testing.T) {
 
 	for _, want := range []string{
 		"# Docker sandbox for AI agents",
+		`an isolated Docker daemon ("sandbox")`,
 		"docker --context sandbox <command>",
 		"DOCKER_CONTEXT=sandbox",
 		"Publish ports only inside the allowed range 39300-39399",

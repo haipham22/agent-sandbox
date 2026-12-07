@@ -1,0 +1,68 @@
+{{/*
+  Server-rendered htmx fragments for the owner UI. All copy is filled in
+  client-side (data-i18n / data-msg-key + data-* parameters), so the vi/en
+  dictionary stays in app.js and the server ships language-neutral markup.
+*/}}
+{{define "status"}}<dl class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 m-0">
+  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.daemon">daemon</dt>
+    <dd id="st-daemon" class="mt-0.5 text-lg font-semibold tabular-nums {{if .DockerdUp}}text-emerald-600 dark:text-emerald-400{{else}}text-red-600 dark:text-red-400{{end}}" data-msg-key="{{if .DockerdUp}}status.up{{else}}status.down{{end}}"></dd>
+  </div>
+  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.hostip">host ip</dt>
+    <dd id="st-hostip" class="mt-0.5 text-lg font-semibold font-mono text-sm break-all">{{if .HostIP}}{{.HostIP}}{{else}}&mdash;{{end}}</dd>
+  </div>
+  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.containers">containers</dt>
+    <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{.Containers}}</dd>
+  </div>
+  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.images">images</dt>
+    <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{.Images}}</dd>
+  </div>
+  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.disk">disk</dt>
+    <dd class="mt-0.5 text-lg font-semibold tabular-nums" title="images {{.DiskImages}} &middot; containers {{.DiskContainers}} &middot; volumes {{.DiskVolumes}}">{{.DiskTotal}}</dd>
+  </div>
+  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.denied">denied</dt>
+    <dd id="st-denied" class="mt-0.5 text-lg font-semibold tabular-nums">{{.Denied}}</dd>
+  </div>
+</dl>
+{{if .IPMismatch}}<p class="mt-3 mb-0 text-sm text-amber-600 dark:text-amber-400" data-msg-key="status.ipMismatch"></p>{{end}}
+{{if .SuggestedIP}}<p class="mt-3 mb-0 text-sm text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+  <span data-msg-key="status.suggest" data-ip="{{.SuggestedIP}}"></span>
+  <button type="button" class="text-xs font-medium px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 cursor-pointer" data-use-ip="{{.SuggestedIP}}" data-i18n="status.useIt">use</button>
+</p>{{end}}{{end}}
+
+{{define "oobStatus"}}<div hx-swap-oob="innerHTML:#status-body">{{template "status" .}}</div>{{end}}
+
+{{define "connect"}}{{.}}{{end}}
+
+{{define "msg"}}<span class="{{if .Err}}text-red-600 dark:text-red-400{{else}}text-emerald-600 dark:text-emerald-400{{end}} text-sm font-medium" data-msg-key="{{.Key}}"
+{{- if .Err}} data-err="1"{{end}}
+{{- if .IP}} data-ip="{{.IP}}"{{end}}
+{{- if .Size}} data-size="{{.Size}}"{{end}}
+{{- if .C}} data-c="{{.C}}"{{end}}
+{{- if .I}} data-i="{{.I}}"{{end}}
+{{- if .V}} data-v="{{.V}}"{{end}}
+{{- if .N}} data-n="{{.N}}"{{end}}></span>{{end}}
+
+{{define "oobResponse"}}{{template "msg" .Msg}}{{template "oobStatus" .Status}}{{end}}
+
+{{define "denylog"}}{{range .}}<tr class="border-t border-slate-200 dark:border-slate-700">
+  <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.Time}}"></time></td>
+  <td class="py-1.5 px-2 text-sm whitespace-nowrap">{{.Method}}{{if .CN}} &middot; {{.CN}}{{end}}</td>
+  <td class="py-1.5 px-2 font-mono text-xs break-all">{{.Path}}{{if .Image}} ({{.Image}}){{end}}</td>
+  <td class="py-1.5 px-2 font-mono text-xs text-slate-500 dark:text-slate-400 break-all">{{.Reason}}</td>
+</tr>
+{{end}}{{end}}
+
+{{define "connections"}}{{range .}}<tr class="border-t border-slate-200 dark:border-slate-700">
+  <td class="py-1.5 px-2 text-sm font-medium whitespace-nowrap">{{if .CN}}{{.CN}}{{else}}&mdash;{{end}}</td>
+  <td class="py-1.5 px-2 font-mono text-xs whitespace-nowrap">{{.Remote}}</td>
+  <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.First}}"></time></td>
+  <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.Last}}"></time></td>
+  <td class="py-1.5 px-2 text-sm tabular-nums">{{.Requests}}</td>
+</tr>
+{{end}}{{end}}

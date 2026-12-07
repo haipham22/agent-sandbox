@@ -40,11 +40,15 @@ type Server struct {
 	rp     *httputil.ReverseProxy
 	logMu  sync.Mutex
 	logOut io.Writer
+	denyMu sync.Mutex
+	denies []DenyEntry
+	connMu sync.Mutex
+	conns  map[string]*Connection
 }
 
 // New builds a proxy Server.
 func New(opts Options) *Server {
-	s := &Server{policy: opts.Policy, logOut: opts.LogOutput}
+	s := &Server{policy: opts.Policy, logOut: opts.LogOutput, conns: make(map[string]*Connection)}
 	if s.policy.PortMin == 0 || s.policy.MaxBody <= 0 {
 		def := policy.DefaultConfig()
 		if s.policy.PortMin == 0 {
@@ -78,6 +82,9 @@ func New(opts Options) *Server {
 // ServeHTTP applies the policy, then reverses the request to the inner
 // dockerd.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Who is talking to us: allowed and denied requests both count.
+	s.recordConn(r)
+
 	path := policy.NormalizePath(r.URL.Path)
 
 	var body []byte
@@ -168,6 +175,16 @@ func writeJSON(w http.ResponseWriter, code int, message string) {
 // for denies the reason; for create/update the image. Build args and env are
 // never logged.
 func (s *Server) logEntry(r *http.Request, decision, reason, image string, status int) {
+	if decision == "deny" {
+		s.recordDeny(DenyEntry{
+			Time:   time.Now().UTC(),
+			Method: r.Method,
+			Path:   r.URL.Path,
+			CN:     clientCN(r),
+			Reason: reason,
+			Image:  image,
+		})
+	}
 	if s.logOut == nil {
 		return
 	}

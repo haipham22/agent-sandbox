@@ -1,0 +1,490 @@
+// Package ui serves the owner's web UI: one static page (vanilla htmx +
+// Alpine.js + Tailwind, all vendored and embedded) backed by small
+// server-rendered HTML fragment endpoints. The UI is the owner's local page —
+// it talks to the inner dockerd unix socket directly, without the policy
+// proxy, and it can manage the certificate set:
+//
+//	GET  /                  the page (static/ via go:embed)
+//	GET  /api/status        status fragment (dockerd, host IP, counts, disk, denies)
+//	GET  /api/connect       connection command fragment (format=agent|shell|powershell)
+//	POST /api/hostip        validate + set the host IP, reissue the server cert
+//	POST /api/revoke        rotate the certificate set; old commands stop working
+//	POST /api/clean         prune containers/networks/images/volumes inside
+//	GET  /api/denylog       the proxy's recent deny entries as table rows
+//
+// Success responses are HTML fragments swapped by htmx (an update to
+// /api/hostip, /api/revoke and /api/clean also carries an out-of-band status
+// refresh and an HX-Trigger event so the open connect tab reloads); errors are
+// JSON {"message": ...} which the page shows via the htmx:responseError hook.
+// The UI has no login: it is meant to be published on 127.0.0.1 only.
+package ui
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"html/template"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/haipham22/agent-sandbox/internal/connect"
+	"github.com/haipham22/agent-sandbox/internal/pki"
+	"github.com/haipham22/agent-sandbox/internal/proxy"
+)
+
+//go:embed static
+var staticFiles embed.FS
+
+//go:embed templates
+var templateFiles embed.FS
+
+// Options configures the UI handler.
+type Options struct {
+	Name    string
+	HostIP  string // initial LAN IP (SANDBOX_HOST_IP); the UI can change it
+	Port    int    // mTLS API port the connect commands point at
+	PortMin int
+	PortMax int
+
+	// Store is the certificate store: the UI reissues the server cert when the
+	// owner changes the host IP and rotates the whole set on revoke. serve has
+	// already Ensure()d it before the UI starts.
+	Store *pki.Store
+
+	// InnerSocket is the inner dockerd unix socket the UI talks to directly.
+	InnerSocket string
+
+	// DenyLog returns the proxy's recent deny entries, newest first.
+	DenyLog func() []proxy.DenyEntry
+
+	// RecentConnections returns the proxy's recent API clients, most recently
+	// active first.
+	RecentConnections func() []proxy.Connection
+}
+
+// handler serves the static page and the fragment endpoints.
+type handler struct {
+	opts   Options
+	tpl    *template.Template
+	ip     atomic.Pointer[string]
+	docker *dockerClient
+}
+
+// Handler builds the UI handler.
+func Handler(opts Options) http.Handler {
+	h := &handler{
+		opts:   opts,
+		tpl:    template.Must(template.ParseFS(templateFiles, "templates/*.tmpl")),
+		docker: newDockerClient(opts.InnerSocket),
+	}
+
+	// Seed the host IP: env first, else the first non-loopback SAN still in
+	// the server cert, so a UI-set IP survives container restarts.
+	initIP := opts.HostIP
+	if initIP == "" {
+		initIP = hostIPFromSANs(opts.Store)
+	}
+	h.ip.Store(&initIP)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", h.index)
+	mux.HandleFunc("GET /api/status", h.status)
+	mux.HandleFunc("GET /api/connect", h.connectCmd)
+	mux.HandleFunc("POST /api/hostip", h.hostIP)
+	mux.HandleFunc("POST /api/revoke", h.revoke)
+	mux.HandleFunc("POST /api/clean", h.clean)
+	mux.HandleFunc("GET /api/denylog", h.denylog)
+	mux.HandleFunc("GET /api/connections", h.connections)
+	// app.js and the vendored libraries live under /static/; anything else is
+	// a 404.
+	mux.Handle("/static/", http.StripPrefix("/static/",
+		http.FileServerFS(mustSubFS(staticFiles, "static"))))
+	return mux
+}
+
+// index serves the embedded single page.
+func (h *handler) index(w http.ResponseWriter, r *http.Request) {
+	data, err := fs.ReadFile(mustSubFS(staticFiles, "static"), "index.html")
+	if err != nil {
+		// The //go:embed path is compile-time fixed; a miss here is a bug.
+		panic("agent-sandbox/ui: embedded index.html missing: " + err.Error())
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
+}
+
+// mustSubFS unwraps an embedded subdirectory.
+func mustSubFS(fsys embed.FS, dir string) fs.FS {
+	sub, err := fs.Sub(fsys, dir)
+	if err != nil {
+		// A //go:embed path is fixed at compile time; reaching here means the
+		// program was assembled wrong, not that a request failed.
+		panic("agent-sandbox/ui: embedded " + dir + "/ missing: " + err.Error())
+	}
+	return sub
+}
+
+// render writes one template as an htmx fragment.
+func (h *handler) render(w http.ResponseWriter, code int, name string, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	// A reader that vanished mid-swap cannot be told about the write error.
+	_ = h.tpl.ExecuteTemplate(w, name, data)
+}
+
+// fail answers with the JSON error shape the page's htmx:responseError hook
+// displays next to the action that failed.
+func fail(w http.ResponseWriter, code int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"message": "agent-sandbox: " + message})
+}
+
+// fmtBytes renders a byte count the way `docker system df` readers expect.
+func fmtBytes(n int64) string {
+	if n < 1024 {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+	div, exp := int64(1024), 0
+	for x := n / 1024; x >= 1024; x /= 1024 {
+		div *= 1024
+		exp++
+	}
+	units := "KMGTPE"
+	return strconv.FormatFloat(float64(n)/float64(div), 'f', 1, 64) + " " + units[exp:exp+1] + "B"
+}
+
+// --- views ---
+
+type statusView struct {
+	DockerdUp      bool
+	HostIP         string
+	CoversHostIP   bool
+	Containers     int
+	Images         int
+	DiskTotal      string
+	DiskImages     string
+	DiskContainers string
+	DiskVolumes    string
+	Denied         int
+	IPMismatch     bool
+	SuggestedIP    string
+}
+
+type msgView struct {
+	Key string
+	Err bool
+	// Parameters the page's dictionary substitutes into the message.
+	IP, Size, C, I, V, N string
+}
+
+type denyRow struct {
+	Time   string
+	Method string
+	CN     string
+	Path   string
+	Image  string
+	Reason string
+}
+
+// connRow is one recent API client in the connections fragment.
+type connRow struct {
+	CN       string
+	Remote   string
+	First    string
+	Last     string
+	Requests int64
+}
+
+// oobData is the combined answer to a mutating action: the action's own
+// message plus an out-of-band refresh of the status card.
+type oobData struct {
+	Msg    msgView
+	Status statusView
+}
+
+// --- endpoints ---
+
+func (h *handler) status(w http.ResponseWriter, r *http.Request) {
+	ip := h.hostIPValue()
+	info, err := h.opts.Store.Status(ip)
+	if err != nil {
+		log.Printf("sandboxd/ui: certificate status: %v", err)
+		fail(w, http.StatusInternalServerError, "cannot read the certificate store")
+		return
+	}
+
+	st := h.docker.status(r.Context())
+	denied := 0
+	if h.opts.DenyLog != nil {
+		denied = len(h.opts.DenyLog())
+	}
+
+	var total int64
+	if st.Up {
+		total = st.Usage.ImageBytes + st.Usage.ContainerBytes + st.Usage.VolumeBytes
+	}
+	view := statusView{
+		DockerdUp:      st.Up,
+		HostIP:         ip,
+		CoversHostIP:   info.CoversHostIP,
+		Containers:     st.Containers,
+		Images:         st.Images,
+		DiskTotal:      fmtBytes(total),
+		DiskImages:     fmtBytes(st.Usage.ImageBytes),
+		DiskContainers: fmtBytes(st.Usage.ContainerBytes),
+		DiskVolumes:    fmtBytes(st.Usage.VolumeBytes),
+		Denied:         denied,
+		IPMismatch:     !info.CoversHostIP && ip != "",
+		SuggestedIP:    suggestHostIP(r.Context()),
+	}
+	h.render(w, http.StatusOK, "status", view)
+}
+
+// --- API: connect ---
+
+func (h *handler) connectCmd(w http.ResponseWriter, r *http.Request) {
+	format, err := connect.ParseFormat(r.URL.Query().Get("format"))
+	if err != nil || format == connect.FormatAll {
+		// "all" is a CLI-only bundle; the UI tabs address each format directly.
+		fail(w, http.StatusBadRequest, "format must be agent, shell or powershell")
+		return
+	}
+	ca, cert, key, err := h.opts.Store.ClientPEMs()
+	if err != nil {
+		log.Printf("sandboxd/ui: client pems: %v", err)
+		fail(w, http.StatusInternalServerError, "certificate store is not loaded")
+		return
+	}
+	ip := h.hostIPValue()
+	if ip == "" {
+		ip = "127.0.0.1"
+	}
+	cmd, err := connect.Params{
+		Name:       h.opts.Name,
+		Host:       ip,
+		Port:       h.opts.Port,
+		PortRange:  fmtRange(h.opts.PortMin, h.opts.PortMax),
+		CACert:     ca,
+		ClientCert: cert,
+		ClientKey:  key,
+	}.Render(format)
+	if err != nil {
+		log.Printf("sandboxd/ui: render %s: %v", format, err)
+		fail(w, http.StatusInternalServerError, "cannot render the command")
+		return
+	}
+	h.render(w, http.StatusOK, "connect", cmd)
+}
+
+// --- API: host IP ---
+
+// hostIP updates the LAN IP the sandbox is reachable at. It validates the
+// input and asks the pki store to cover the new IP: with the same CA still in
+// place only the server certificate is reissued, so previously handed-out
+// client certificates keep working. The answer is a message fragment plus an
+// out-of-band status refresh.
+func (h *handler) hostIP(w http.ResponseWriter, r *http.Request) {
+	type hostIPBody struct {
+		IP string `json:"ip"`
+	}
+	var body hostIPBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		fail(w, http.StatusBadRequest, `send {"ip": "1.2.3.4"} as JSON`)
+		return
+	}
+	raw := strings.TrimSpace(body.IP)
+	parsed := net.ParseIP(raw)
+	if parsed == nil {
+		fail(w, http.StatusBadRequest, strconv.Quote(raw)+" is not a valid IP address")
+		return
+	}
+	ip := parsed.String()
+	if err := h.opts.Store.Ensure(ip); err != nil {
+		log.Printf("sandboxd/ui: reissue server cert for %s: %v", ip, err)
+		fail(w, http.StatusInternalServerError, "cannot reissue the server certificate")
+		return
+	}
+	h.ip.Store(&ip)
+
+	// The connect tab's format lives on the client; nudge it to reload.
+	w.Header().Set("HX-Trigger", `{"sandbox-refresh": true}`)
+	h.render(w, http.StatusOK, "oobResponse", oobData{
+		Msg:    msgView{Key: "connect.saved"},
+		Status: h.statusViewFor(),
+	})
+}
+
+// --- API: revoke ---
+
+// revoke rotates the certificate authority (and the server and client certs
+// with it). Every connection command issued before this call stops working at
+// its next handshake; the running proxy picks the new set up within five
+// seconds, and the UI's own connect output already reflects the new client
+// certificate on its next refresh.
+func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
+	if err := h.opts.Store.Rotate(h.hostIPValue()); err != nil {
+		log.Printf("sandboxd/ui: rotate: %v", err)
+		fail(w, http.StatusInternalServerError, "cannot rotate the certificates")
+		return
+	}
+	w.Header().Set("HX-Trigger", `{"sandbox-refresh": true}`)
+	h.render(w, http.StatusOK, "oobResponse", oobData{
+		Msg:    msgView{Key: "revoke.done"},
+		Status: h.statusViewFor(),
+	})
+}
+
+// --- API: clean ---
+
+// clean prunes everything inside the sandbox — the API equivalent of
+// `docker system prune -af --volumes`. It never touches the sandbox's own
+// state (/var/lib/agent-sandbox) or the host machine.
+func (h *handler) clean(w http.ResponseWriter, r *http.Request) {
+	res, err := h.docker.prune(r.Context())
+	if err != nil {
+		log.Printf("sandboxd/ui: prune: %v", err)
+		fail(w, http.StatusBadGateway,
+			"the inner Docker daemon refused the cleanup — is it running?")
+		return
+	}
+	h.render(w, http.StatusOK, "oobResponse", oobData{
+		Msg: msgView{
+			Key:  "clean.done",
+			Size: fmtBytes(res.ContainerBytes + res.ImageBytes + res.VolumeBytes),
+			C:    strconv.Itoa(res.ContainersDeleted),
+			I:    strconv.Itoa(res.ImagesDeleted),
+			V:    strconv.Itoa(res.VolumesDeleted),
+			N:    strconv.Itoa(res.NetworksDeleted),
+		},
+		Status: h.statusViewFor(),
+	})
+}
+
+// --- API: deny log ---
+
+func (h *handler) denylog(w http.ResponseWriter, r *http.Request) {
+	entries := []proxy.DenyEntry{}
+	if h.opts.DenyLog != nil {
+		entries = h.opts.DenyLog()
+	}
+	rows := make([]denyRow, 0, len(entries))
+	for _, e := range entries {
+		rows = append(rows, denyRow{
+			Time:   e.Time.UTC().Format(time.RFC3339),
+			Method: e.Method,
+			CN:     e.CN,
+			Path:   e.Path,
+			Image:  e.Image,
+			Reason: e.Reason,
+		})
+	}
+	h.render(w, http.StatusOK, "denylog", rows)
+}
+
+// --- API: recent connections ---
+
+// connections lists the API clients the proxy has seen recently, most
+// recently active first.
+func (h *handler) connections(w http.ResponseWriter, r *http.Request) {
+	conns := []proxy.Connection{}
+	if h.opts.RecentConnections != nil {
+		conns = h.opts.RecentConnections()
+	}
+	rows := make([]connRow, 0, len(conns))
+	for _, c := range conns {
+		rows = append(rows, connRow{
+			CN:       c.CN,
+			Remote:   c.Remote,
+			First:    c.FirstSeen.UTC().Format(time.RFC3339),
+			Last:     c.LastSeen.UTC().Format(time.RFC3339),
+			Requests: c.Requests,
+		})
+	}
+	h.render(w, http.StatusOK, "connections", rows)
+}
+
+// --- helpers ---
+
+// statusViewFor gathers everything the status fragment shows. Errors from the
+// inner dockerd degrade to a "not responding" view — the poll retries anyway.
+func (h *handler) statusViewFor() statusView {
+	ip := h.hostIPValue()
+	view := statusView{HostIP: ip}
+	if info, err := h.opts.Store.Status(ip); err == nil {
+		view.CoversHostIP = info.CoversHostIP
+		view.IPMismatch = !info.CoversHostIP && ip != ""
+	} else {
+		log.Printf("sandboxd/ui: certificate status: %v", err)
+	}
+	st := h.docker.status(context.Background())
+	view.DockerdUp = st.Up
+	view.Containers = st.Containers
+	view.Images = st.Images
+	view.DiskTotal = fmtBytes(st.Usage.ImageBytes + st.Usage.ContainerBytes + st.Usage.VolumeBytes)
+	view.DiskImages = fmtBytes(st.Usage.ImageBytes)
+	view.DiskContainers = fmtBytes(st.Usage.ContainerBytes)
+	view.DiskVolumes = fmtBytes(st.Usage.VolumeBytes)
+	if h.opts.DenyLog != nil {
+		view.Denied = len(h.opts.DenyLog())
+	}
+	return view
+}
+
+func (h *handler) hostIPValue() string {
+	return *h.ip.Load()
+}
+
+// suggestHostIP asks the container's resolver for host.docker.internal: on
+// Docker Desktop it resolves to an IP that reaches the host, which is a good
+// guess for the LAN IP the agent needs.
+func suggestHostIP(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, "host.docker.internal")
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		ip := net.ParseIP(a)
+		if ip == nil || ip.IsLoopback() {
+			continue
+		}
+		return ip.String()
+	}
+	return ""
+}
+
+// hostIPFromSANs recovers the configured LAN IP from the server certificate's
+// SANs: the host IP is issued ahead of the localhost entries, so the first
+// non-loopback IP SAN is the one the owner (or the env) set.
+func hostIPFromSANs(store *pki.Store) string {
+	if store == nil {
+		return ""
+	}
+	info, err := store.Status("")
+	if err != nil {
+		return ""
+	}
+	for _, s := range info.ServerSANs {
+		ip := net.ParseIP(s)
+		if ip == nil || ip.IsLoopback() {
+			continue
+		}
+		return ip.String()
+	}
+	return ""
+}
+
+func fmtRange(lo, hi int) string {
+	return strconv.Itoa(lo) + "-" + strconv.Itoa(hi)
+}
