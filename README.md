@@ -13,16 +13,21 @@ daemon over mTLS with the plain `docker` CLI (`docker --context sandbox`) and
 can build, run and compose freely — while being unable to touch your real
 Docker, your containers, or your files.
 
-```
-Agent machine (Mac…)                        Your machine (Docker Desktop / Engine)
-docker --context sandbox ──mTLS──▶ :2376 ┐
-                                         │  container agent-sandbox (--privileged, --memory N)
-You: http://localhost:8080 ──────────────┤   └─ sandboxd (Go, PID 1 under tini)
-                                         │        ├─ supervises an inner dockerd (unix socket only)
-                                         │        ├─ mTLS policy proxy :2376 → inner socket
-                                         │        ├─ PKI: CA + server cert (SAN = your LAN IP) + client cert
-                                         │        └─ web UI :8080 (status; full UI in progress)
-Agent's apps: http://<LAN IP>:39300-39399 ◀─ published port range of the container
+```mermaid
+flowchart LR
+    cli["AI agent<br>docker --context sandbox"] -->|"mTLS"| proxy
+    you["you<br>localhost only"] --> ui
+
+    subgraph host["docker host"]
+        subgraph sandbox["agent-sandbox container"]
+            proxy["sandboxd<br>mTLS policy proxy"]
+            proxy -->|"unix socket"| dockerd["inner dockerd"]
+            ui["web UI"]
+        end
+        apps["agent apps<br>published ports"]
+    end
+
+    dockerd --> apps
 ```
 
 No SSH anywhere. No MCP server needed on the agent side — the standard Docker
