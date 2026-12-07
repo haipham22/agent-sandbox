@@ -13,12 +13,16 @@
   @layer components {
     .card { @apply bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5; }
     .row-line { @apply flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-700 py-1.5; }
-    .ct-btn { @apply px-2 py-0.5 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-600 hover:bg-slate-600 hover:border-slate-600 hover:text-white cursor-pointer; }
+    .ct-btn { @apply px-2.5 py-1 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-600 hover:bg-slate-600 hover:border-slate-600 hover:text-white active:bg-slate-700 cursor-pointer; }
+    /* Touch devices need fatter targets than the desktop compact tier. */
+    @media (pointer: coarse) {
+      .ct-btn { @apply px-3 py-1.5; }
+    }
     .ct-btn-danger { @apply border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white; }
     .ct-muted { @apply text-xs text-slate-500 dark:text-slate-400; }
-    .ct-panel { @apply w-full border border-slate-200 dark:border-slate-700 rounded-lg; }
+    .ct-panel { @apply w-full border border-slate-200 dark:border-slate-600 rounded-lg; }
     .ct-summary { @apply px-3 py-1.5 text-xs font-semibold cursor-pointer select-none; }
-    .ct-logs { @apply m-2 mt-0 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-64 overflow-auto; }
+    .ct-logs { @apply m-2 mt-0 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap break-all max-h-64 overflow-auto; }
   }
 </style>
 <style>
@@ -63,7 +67,7 @@
     <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="containers.title"></h2>
     <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="containers.desc"></p>
     <div id="containers-body" hx-get="/api/containers"
-      hx-trigger="load, every 5s [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)], sandbox-refresh from:body"
+      hx-trigger="load, sandbox-refresh from:body [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)], every 5s [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)]"
       hx-swap="innerMorph">
       <p class="text-sm text-slate-500 dark:text-slate-400 m-0" data-i18n="containers.loading"></p>
     </div>

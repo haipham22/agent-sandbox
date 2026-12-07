@@ -59,7 +59,7 @@
   {{else}}<time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.ExpiresAt}}"></time>{{end}}
   {{if .Used}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.lastUsed"></span><time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.LastUsedAt}}"></time>{{else}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.neverUsed"></span>{{end}}
   {{if and (not .Revoked) (not .Expired)}}<span class="text-xs text-emerald-700 dark:text-emerald-400" data-i18n="tokens.sessionsCount"></span><span class="text-xs font-mono text-emerald-700 dark:text-emerald-400" data-sessions="{{.Label}}">{{.Sessions}}</span>{{end}}
-  <button type="button" data-revoke-token="{{.Label}}" class="ml-auto px-2 py-0.5 rounded-md text-xs font-semibold border border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white cursor-pointer" data-i18n="tokens.revoke"></button>
+  <button type="button" data-revoke-token="{{.Label}}" class="ml-auto px-2.5 py-1 rounded-md text-xs font-semibold border border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white cursor-pointer" data-i18n="tokens.revoke"></button>
 </div>{{else}}<span class="text-slate-500 dark:text-slate-400 text-sm" data-i18n="tokens.none"></span>{{end}}{{end}}
 
 {{define "tokenNew"}}<div class="font-sans whitespace-normal w-full">
@@ -120,13 +120,13 @@
      index.html). Action buttons confirm via the shared Alpine dialog. */}}
 {{define "containers"}}{{if not .Up}}<span class="text-sm text-red-600 dark:text-red-400" data-i18n="containers.down"></span>
 {{else}}{{range .Rows}}<div class="row-line">
-  <span class="inline-block w-2 h-2 rounded-full {{if .Running}}bg-emerald-500{{else}}bg-slate-400 dark:bg-slate-600{{end}}" title="{{.State}}"></span>
-  <span class="font-mono text-sm font-semibold">{{.Name}}</span>
+  <span class="inline-block w-2 h-2 rounded-full {{if .Running}}bg-emerald-500{{else}}bg-slate-300 dark:bg-slate-500{{end}}" title="{{.State}}" aria-label="{{.State}}"></span>
+  <span class="font-mono text-sm font-semibold truncate max-w-[14rem]" title="{{.Name}}">{{.Name}}</span>
   <span class="font-mono ct-muted truncate max-w-[14rem]" title="{{.Image}}">{{.Image}}</span>
   <span class="ct-muted">{{.Status}}</span>
   {{if .Ports}}<span class="font-mono ct-muted break-all">{{.Ports}}</span>{{end}}
-  <time class="ct-muted" datetime="{{.Created}}"></time>
-  <span class="ml-auto flex items-center gap-1.5">
+  <span class="ct-muted" data-i18n="containers.created"></span><time class="ct-muted" datetime="{{.Created}}"></time>
+  <span class="ml-auto flex items-center gap-2">
     {{if .Running}}<button type="button" hx-post="/api/containers/{{.ID}}/stop" hx-target="#containers-msg" hx-swap="innerHTML"
       hx-disable="this" hx-confirm=" " data-confirm-title-key="containers.stopTitle" data-confirm-text-key="containers.stopText" data-confirm-name="{{.Name}}"
       class="ct-btn" data-i18n="containers.stop"></button>
@@ -148,6 +148,8 @@
   {{if .Running}}<details class="ct-panel" data-panel-url="/api/containers/{{.ID}}/stats">
     <summary class="ct-summary" data-i18n="containers.stats"></summary>
     <div class="ct-stats m-2 mt-0 text-sm tabular-nums"><span class="ct-muted" data-i18n="containers.statsHint"></span></div>
+    <div class="px-3 pb-2 -mt-1"><button type="button" hx-get="/api/containers/{{.ID}}/stats" hx-target="find .ct-stats" hx-swap="innerHTML"
+      hx-disable="this" class="ct-btn" data-i18n="containers.logsRefresh"></button></div>
   </details>{{end}}
 </div>{{else}}<span class="ct-muted text-sm" data-i18n="containers.none"></span>{{end}}{{end}}{{end}}
 
@@ -157,4 +159,5 @@
   <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.cpu"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.CPU}}</dd></div>
   <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.mem"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.MemUsed}} / {{.MemLimit}}</dd></div>
   <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.memPct"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.MemPct}}</dd></div>
-</dl>{{end}}
+</dl>
+{{if eq .MemLimit "—"}}<p class="m-0 mt-1 text-xs text-slate-500 dark:text-slate-400" data-i18n="containers.memNA"></p>{{end}}{{end}}

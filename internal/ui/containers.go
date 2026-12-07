@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -121,16 +122,20 @@ func (h *handler) containerAction(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "unknown container action")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := h.docker.containerAction(r.Context(), id, action); err != nil {
+	gone, err := h.docker.containerAction(r.Context(), id, action)
+	if err != nil {
 		h.opts.Logger.Warnw("container action failed", "id", id[:min(12, len(id))], "action", action, "error", err)
 		fail(w, http.StatusBadGateway, "the inner Docker daemon refused the "+action+" — is it running?")
 		return
 	}
-	h.opts.Logger.Infow("container action done", "id", id[:min(12, len(id))], "action", action)
+	key := actionDoneKey[action]
+	if gone {
+		key = "containers.gone" // nothing was acted on; do not fake success
+	}
+	h.opts.Logger.Infow("container action done", "id", id[:min(12, len(id))], "action", action, "gone", gone)
 	w.Header().Set("HX-Trigger", `{"sandbox-refresh": true}`)
 	h.render(w, http.StatusOK, "oobResponse", oobData{
-		Msg:    msgView{Key: actionDoneKey[action], Name: shortID(id)},
+		Msg:    msgView{Key: key, Name: h.containerDisplayName(r.Context(), id), Err: gone},
 		Status: h.statusViewFor(),
 	})
 }
@@ -140,17 +145,21 @@ func (h *handler) containerRemove(w http.ResponseWriter, r *http.Request) {
 	if !h.containerPathOK(w, r.PathValue("id")) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	id := r.PathValue("id")
-	if err := h.docker.removeContainer(r.Context(), id); err != nil {
+	gone, err := h.docker.removeContainer(r.Context(), id)
+	if err != nil {
 		h.opts.Logger.Warnw("container remove failed", "id", id[:min(12, len(id))], "error", err)
 		fail(w, http.StatusBadGateway, "the inner Docker daemon refused the removal — is it running?")
 		return
 	}
-	h.opts.Logger.Infow("container removed", "id", id[:min(12, len(id))])
+	key := "containers.removed"
+	if gone {
+		key = "containers.gone" // idempotent: nothing was there anymore
+	}
+	h.opts.Logger.Infow("container removed", "id", id[:min(12, len(id))], "gone", gone)
 	w.Header().Set("HX-Trigger", `{"sandbox-refresh": true}`)
 	h.render(w, http.StatusOK, "oobResponse", oobData{
-		Msg:    msgView{Key: "containers.removed", Name: shortID(id)},
+		Msg:    msgView{Key: key, Name: h.containerDisplayName(r.Context(), id), Err: gone},
 		Status: h.statusViewFor(),
 	})
 }
@@ -204,6 +213,14 @@ func statsViewFor(s *dockerStats) containerStatsView {
 	if sysDelta > 0 && cpuDelta >= 0 {
 		view.CPU = strconv.FormatFloat(float64(cpuDelta)/float64(sysDelta)*float64(cpus)*100, 'f', 1, 64) + "%"
 	}
+	if s.MemoryStats.Limit == 0 {
+		// A nested (docker-in-docker) daemon cannot read the memory cgroup:
+		// the sample is all zeros. Show a dash rather than a fake 0 B.
+		view.MemUsed = "—"
+		view.MemLimit = "—"
+		view.MemPct = "—"
+		return view
+	}
 	cache := s.MemoryStats.Stats.InactiveFile
 	if cache == 0 {
 		cache = s.MemoryStats.Stats.Cache
@@ -214,9 +231,7 @@ func statsViewFor(s *dockerStats) containerStatsView {
 	}
 	view.MemUsed = fmtBytes(int64(used))
 	view.MemLimit = fmtBytes(int64(s.MemoryStats.Limit))
-	if s.MemoryStats.Limit > 0 {
-		view.MemPct = strconv.FormatFloat(float64(used)/float64(s.MemoryStats.Limit)*100, 'f', 1, 64) + "%"
-	}
+	view.MemPct = strconv.FormatFloat(float64(used)/float64(s.MemoryStats.Limit)*100, 'f', 1, 64) + "%"
 	return view
 }
 
@@ -244,4 +259,19 @@ func shortID(id string) string {
 		return id[:12]
 	}
 	return id
+}
+
+// containerDisplayName looks the container up by id for a friendlier
+// message; the list may already have dropped it, in which case the short
+// id stands in.
+func (h *handler) containerDisplayName(ctx context.Context, id string) string {
+	all, err := h.docker.listContainers(ctx)
+	if err == nil {
+		for _, ct := range all {
+			if ct.ID == id && len(ct.Names) > 0 {
+				return strings.TrimPrefix(ct.Names[0], "/")
+			}
+		}
+	}
+	return shortID(id)
 }

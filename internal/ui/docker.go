@@ -330,9 +330,9 @@ func (c *dockerClient) containerStats(ctx context.Context, id string) (*dockerSt
 }
 
 // containerAction stops, starts or restarts a container. Docker answers 304
-// when the container is already in the wanted state and 404 when it vanished
-// in the meantime — both count as done.
-func (c *dockerClient) containerAction(ctx context.Context, id, action string) error {
+// when the container is already in the wanted state; gone reports the 404
+// (the container does not exist — the message must not look like a success).
+func (c *dockerClient) containerAction(ctx context.Context, id, action string) (gone bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	path := "/containers/" + url.PathEscape(id) + "/" + action
@@ -341,29 +341,46 @@ func (c *dockerClient) containerAction(ctx context.Context, id, action string) e
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker"+path, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
-	case resp.StatusCode == http.StatusNotModified, resp.StatusCode == http.StatusNotFound:
-		return nil
+	case resp.StatusCode == http.StatusNotModified:
+		return false, nil
+	case resp.StatusCode == http.StatusNotFound:
+		return true, nil
 	case resp.StatusCode >= 300:
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("POST %s: status %d: %s", path, resp.StatusCode, body)
+		return false, fmt.Errorf("POST %s: status %d: %s", path, resp.StatusCode, body)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	return nil
+	return false, nil
 }
 
-// removeContainer force-removes a container and its anonymous volumes.
-func (c *dockerClient) removeContainer(ctx context.Context, id string) error {
+// removeContainer force-removes a container and its anonymous volumes;
+// gone reports the 404 (nothing there anymore).
+func (c *dockerClient) removeContainer(ctx context.Context, id string) (gone bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.delete(ctx, "/containers/"+url.PathEscape(id)+"?force=1&v=1")
+	path := "/containers/" + url.PathEscape(id) + "?force=1&v=1"
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "http://docker"+path, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return false, fmt.Errorf("DELETE %s: status %d: %s", path, resp.StatusCode, body)
+	}
+	return resp.StatusCode == http.StatusNotFound, nil
 }
 
 // --- plumbing ---

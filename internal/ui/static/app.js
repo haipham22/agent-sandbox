@@ -195,16 +195,31 @@ document.body.addEventListener('htmx:response:error', (e) => {
 });
 
 /* Replace hx-confirm's window.confirm with the Alpine-stored dialog. */
+/* htmx 4 queues triggering events while a request is in flight and replays
+   the whole chain (confirm included) when the response lands — a "ghost"
+   dialog ~10s after a slow stop. Suppress exactly one replay per issued
+   request; a dialog that is already up also drops the new ask (F5). */
+const confirmSuppress = new WeakSet();
 document.body.addEventListener('htmx:confirm', (e) => {
   // htmx 4 moved the element into detail.ctx.sourceElement (detail.elt is gone).
   const elt = (e.detail.ctx && e.detail.ctx.sourceElement) || e.target;
   const titleKey = elt.getAttribute && elt.getAttribute('data-confirm-title-key');
   if (!titleKey) return;
+  const store = Alpine.store('confirm');
+  if (store.open || confirmSuppress.delete(elt)) {
+    e.detail.dropRequest();
+    return;
+  }
   const name = elt.getAttribute('data-confirm-name');
   e.preventDefault();
-  Alpine.store('confirm')
+  store
     .ask(titleKey, elt.getAttribute('data-confirm-text-key'), name ? { name } : null)
-    .then((ok) => { if (ok) e.detail.issueRequest(true); });
+    .then((ok) => {
+      if (ok) {
+        confirmSuppress.add(elt); // eat the queued replay when this lands
+        e.detail.issueRequest(true);
+      }
+    });
 });
 
 /* Suggestion chip: click fills the IP input. */
@@ -423,7 +438,10 @@ document.body.addEventListener('click', async (e) => {
 // htmx 4 collapses the network-error events into one htmx:error.
 document.body.addEventListener('htmx:error', () => { document.getElementById('conn-lost').hidden = false; });
 document.body.addEventListener('htmx:after:request', (e) => {
-  if (e.detail.successful) document.getElementById('conn-lost').hidden = true;
+  // htmx 4 has no detail.successful; ctx.status is a state string ("issuing")
+  // and ctx.response is a plain {status, …} object, not a fetch Response.
+  const resp = e.detail.ctx && e.detail.ctx.response;
+  if (resp && resp.status && resp.status < 400) document.getElementById('conn-lost').hidden = true;
 });
 
 /* Enter in the access-token fields creates the token, like a form submit. */

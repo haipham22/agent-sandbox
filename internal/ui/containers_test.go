@@ -94,6 +94,12 @@ func TestContainerLifecycleActions(t *testing.T) {
 		}
 	}
 
+	// A dockerd 404 (container gone) must not look like a success.
+	w := serve(t, f, containerReq(http.MethodPost, "/api/containers/gone/stop", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `data-msg-key="containers.gone"`) {
+		t.Errorf("gone container: status %d, want a containers.gone message:\n%s", w.Code, w.Body.String())
+	}
+
 	// Unknown action and malformed ids are refused before any dockerd call.
 	before := len(rec.got())
 	if w := serve(t, f, containerReq(http.MethodPost, "/api/containers/a/pause", nil)); w.Code != http.StatusNotFound {

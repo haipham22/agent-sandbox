@@ -77,6 +77,11 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 			w.WriteHeader(http.StatusNotModified) // docker: already in the wanted state
 			return
 		}
+		if id == "gone" {
+			w.WriteHeader(http.StatusNotFound) // docker: no such container
+			write(w, `{"message":"no such container"}`)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /containers/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
