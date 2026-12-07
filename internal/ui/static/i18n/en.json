@@ -143,5 +143,8 @@
   "containers.removed": "Removed {name}.",
   "containers.created": "created",
   "containers.memNA": "Memory is unavailable: the sandbox runs its own nested Docker daemon (docker-in-docker), which cannot read the memory cgroup.",
-  "containers.gone": "{name} no longer exists — it may already have been removed."
+  "containers.gone": "{name} no longer exists — it may already have been removed.",
+  "tokens.expiresLabel": "expires",
+  "containers.goneText": "This container no longer exists — it may have been removed; the list refreshes itself.",
+  "containers.pending": "Still handling the previous action — wait for the container to update, then try again."
 }

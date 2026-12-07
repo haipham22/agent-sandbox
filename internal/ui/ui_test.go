@@ -106,6 +106,11 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 	})
 	mux.HandleFunc("GET /containers/{id}/stats", func(w http.ResponseWriter, r *http.Request) {
 		rec.add("GET /containers/" + r.PathValue("id") + "/stats " + r.URL.RawQuery)
+		if r.PathValue("id") == "gone" {
+			w.WriteHeader(http.StatusNotFound)
+			write(w, `{"message":"no such container"}`)
+			return
+		}
 		write(w, `{"cpu_stats":{"cpu_usage":{"total_usage":140},"system_cpu_usage":6000,"online_cpus":2},`+
 			`"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":5000},`+
 			`"memory_stats":{"usage":300,"limit":400,"stats":{"inactive_file":100,"cache":0}}}`)

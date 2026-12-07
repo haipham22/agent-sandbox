@@ -187,9 +187,10 @@ func TestContainerLogs(t *testing.T) {
 		t.Errorf("raw text must still render html-escaped:\n%s", w.Body.String())
 	}
 
-	// A container gone between list and fetch surfaces the dockerd refusal.
-	if w := serve(t, f, containerReq(http.MethodGet, "/api/containers/gone/logs", nil)); w.Code != http.StatusBadGateway {
-		t.Errorf("dockerd 404: status %d, want 502", w.Code)
+	// A container gone between list and fetch renders a gone note, not an error.
+	if w := serve(t, f, containerReq(http.MethodGet, "/api/containers/gone/logs", nil)); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "containers.goneText") {
+		t.Errorf("dockerd 404 logs: status %d, want a containers.goneText note:\n%s", w.Code, w.Body.String())
 	}
 }
 
@@ -210,6 +211,12 @@ func TestContainerStats(t *testing.T) {
 	}
 	if last := rec.got()[len(rec.got())-1]; !strings.Contains(last, "stream=false") {
 		t.Errorf("stats call must be one-shot, dockerd got %q", last)
+	}
+
+	// Stats on a vanished container render the gone note too.
+	if w := serve(t, f, containerReq(http.MethodGet, "/api/containers/gone/stats", nil)); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "containers.goneText") {
+		t.Errorf("dockerd 404 stats: status %d, want a containers.goneText note:\n%s", w.Code, w.Body.String())
 	}
 
 	// The pure computation: an exited container (no previous sample) shows no CPU.

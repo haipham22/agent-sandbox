@@ -143,5 +143,8 @@
   "containers.removed": "Đã xoá {name}.",
   "containers.created": "tạo lúc",
   "containers.memNA": "Không đo được bộ nhớ: daemon Docker chạy lồng trong sandbox (docker-in-docker) không đọc được cgroup bộ nhớ.",
-  "containers.gone": "{name} không còn tồn tại — có thể đã bị xoá trước đó."
+  "containers.gone": "{name} không còn tồn tại — có thể đã bị xoá trước đó.",
+  "tokens.expiresLabel": "hết hạn",
+  "containers.goneText": "Container không còn tồn tại — nó có thể đã bị xoá; danh sách sẽ tự cập nhật.",
+  "containers.pending": "Đang xử lý thao tác trước — container cập nhật xong rồi thử lại nhé."
 }

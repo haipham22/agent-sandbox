@@ -246,28 +246,31 @@ func (c *dockerClient) listContainers(ctx context.Context) ([]dockerContainer, e
 // containerLogs fetches the last tail lines of a container's stdout+stderr.
 // The body is capped at 1 MiB; truncated reports that the cap cut it short.
 // Stopped containers log too — docker keeps their logs until removal.
-func (c *dockerClient) containerLogs(ctx context.Context, id string, tail int) (string, bool, error) {
+func (c *dockerClient) containerLogs(ctx context.Context, id string, tail int) (text string, truncated bool, gone bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	path := "/containers/" + url.PathEscape(id) + "/logs?stdout=1&stderr=1&tail=" + strconv.Itoa(tail)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", false, true, nil // the container was removed meanwhile
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", false, fmt.Errorf("GET %s: status %d: %s", path, resp.StatusCode, body)
+		return "", false, false, fmt.Errorf("GET %s: status %d: %s", path, resp.StatusCode, body)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
-	return demuxLogFrames(raw), len(raw) == 1<<20, nil
+	return demuxLogFrames(raw), len(raw) == 1<<20, false, nil
 }
 
 // demuxLogFrames unwraps Docker's 8-byte stream frames ([type, 0, 0, 0, len
@@ -319,14 +322,30 @@ type dockerStats struct {
 	} `json:"memory_stats"`
 }
 
-func (c *dockerClient) containerStats(ctx context.Context, id string) (*dockerStats, error) {
+func (c *dockerClient) containerStats(ctx context.Context, id string) (s *dockerStats, gone bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	var s dockerStats
-	if err := c.getJSON(ctx, "/containers/"+url.PathEscape(id)+"/stats?stream=false", &s); err != nil {
-		return nil, err
+	path := "/containers/" + url.PathEscape(id) + "/stats?stream=false"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
+	if err != nil {
+		return nil, false, err
 	}
-	return &s, nil
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, true, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, false, fmt.Errorf("GET %s: status %d: %s", path, resp.StatusCode, body)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&s); err != nil {
+		return nil, false, err
+	}
+	return s, false, nil
 }
 
 // containerAction stops, starts or restarts a container. Docker answers 304

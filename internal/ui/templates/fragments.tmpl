@@ -3,36 +3,36 @@
   client-side (data-i18n / data-msg-key + data-* parameters), so the vi/en
   dictionary stays in app.js and the server ships language-neutral markup.
 */}}
-{{define "status"}}<dl class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 m-0">
-  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.daemon">daemon</dt>
-    <dd id="st-daemon" class="mt-0.5 text-lg font-semibold tabular-nums {{if .DockerdUp}}text-emerald-700 dark:text-emerald-400{{else}}text-red-600 dark:text-red-400{{end}}" data-msg-key="{{if .DockerdUp}}status.up{{else}}status.down{{end}}"></dd>
+{{define "status"}}<dl class="tile-grid">
+  <div class="tile">
+    <dt class="tile-label" data-i18n="status.daemon">daemon</dt>
+    <dd id="st-daemon" class="tile-value {{if .DockerdUp}}text-emerald-700 dark:text-emerald-400{{else}}text-red-600 dark:text-red-400{{end}}" data-msg-key="{{if .DockerdUp}}status.up{{else}}status.down{{end}}"></dd>
   </div>
-  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.hostip">host ip</dt>
-    <dd id="st-hostip" class="mt-0.5 text-base font-semibold font-mono break-all">{{if .HostIP}}{{.HostIP}}{{else}}&mdash;{{end}}</dd>
+  <div class="tile">
+    <dt class="tile-label" data-i18n="status.hostip">host ip</dt>
+    <dd id="st-hostip" class="tile-value text-base font-mono break-all">{{if .HostIP}}{{.HostIP}}{{else}}&mdash;{{end}}</dd>
   </div>
-  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.containers">containers</dt>
-    <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{.Containers}}</dd>
+  <div class="tile">
+    <dt class="tile-label" data-i18n="status.containers">containers</dt>
+    <dd class="tile-value">{{.Containers}}</dd>
   </div>
-  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.images">images</dt>
-    <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{.Images}}</dd>
+  <div class="tile">
+    <dt class="tile-label" data-i18n="status.images">images</dt>
+    <dd class="tile-value">{{.Images}}</dd>
   </div>
-  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.disk">disk</dt>
-    <dd class="mt-0.5 text-lg font-semibold tabular-nums" title="images {{.DiskImages}} &middot; containers {{.DiskContainers}} &middot; volumes {{.DiskVolumes}}">{{.DiskTotal}}</dd>
+  <div class="tile">
+    <dt class="tile-label" data-i18n="status.disk">disk</dt>
+    <dd class="tile-value" title="images {{.DiskImages}} &middot; containers {{.DiskContainers}} &middot; volumes {{.DiskVolumes}}">{{.DiskTotal}}</dd>
   </div>
-  <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.denied">denied</dt>
-    <dd id="st-denied" class="mt-0.5 text-lg font-semibold tabular-nums">{{.Denied}}</dd>
+  <div class="tile">
+    <dt class="tile-label" data-i18n="status.denied">denied</dt>
+    <dd id="st-denied" class="tile-value">{{.Denied}}</dd>
   </div>
 </dl>
 {{if .IPMismatch}}<p class="mt-3 mb-0 text-sm text-amber-600 dark:text-amber-400" data-msg-key="status.ipMismatch"></p>{{end}}
 {{if .SuggestedIP}}<p class="mt-3 mb-0 text-sm text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
   <span data-msg-key="status.suggest" data-ip="{{.SuggestedIP}}"></span>
-  <button type="button" class="text-xs font-medium px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 cursor-pointer" data-use-ip="{{.SuggestedIP}}" data-i18n="status.useIt">use</button>
+  <button type="button" class="ct-btn text-blue-600 dark:text-blue-400" data-use-ip="{{.SuggestedIP}}" data-i18n="status.useIt">use</button>
 </p>{{end}}{{end}}
 
 {{define "oobStatus"}}<div hx-swap-oob="innerHTML:#status-body">{{template "status" .}}</div>{{end}}
@@ -42,7 +42,7 @@
 {{/* Host-IP picker: one button per LAN IP the launcher detected; the one in
      use is pressed. [data-current-ip] lets the page prefill the field. */}}
 {{define "hostips"}}{{range .Choices}}<button type="button" data-pick-ip="{{.IP}}" aria-pressed="{{if .Current}}true{{else}}false{{end}}"
-  class="px-3 py-1.5 rounded-full border text-xs font-mono cursor-pointer border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-600 aria-pressed:bg-blue-600 aria-pressed:border-blue-600 aria-pressed:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">{{.IP}}{{if .Interface}} <span class="font-sans">· {{.Interface}}</span>{{end}}</button>{{end}}<span hidden data-current-ip="{{.Current}}"></span>{{end}}
+  class="chip">{{.IP}}{{if .Interface}} <span class="font-sans">· {{.Interface}}</span>{{end}}</button>{{end}}<span hidden data-current-ip="{{.Current}}"></span>{{end}}
 
 {{/* Token fragments: [data-cmd] is what "copy command" copies; the hidden
      [data-prompt] textarea is what "copy prompt for agent" copies. Both carry
@@ -51,42 +51,42 @@
 
 {{/* Access tokens: [data-token] rows carry the label for per-token revoke.
      The freshly created one (data-new) shows the full material exactly once. */}}
-{{define "tokens"}}{{range .}}<div class="flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-700 py-1.5">
-  <span class="font-mono text-sm font-semibold">{{.Label}}</span>
-  <span class="font-mono text-xs text-slate-500 dark:text-slate-400">{{.Prefix}}…</span>
-  {{if .Forever}}<span class="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400" data-i18n="tokens.forever"></span>
-  {{else if .Expired}}<span class="text-[11px] font-semibold uppercase text-red-600 dark:text-red-400" data-i18n="tokens.expired"></span>
-  {{else}}<time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.ExpiresAt}}"></time>{{end}}
-  {{if .Used}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.lastUsed"></span><time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.LastUsedAt}}"></time>{{else}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.neverUsed"></span>{{end}}
-  {{if and (not .Revoked) (not .Expired)}}<span class="text-xs text-emerald-700 dark:text-emerald-400" data-i18n="tokens.sessionsCount"></span><span class="text-xs font-mono text-emerald-700 dark:text-emerald-400" data-sessions="{{.Label}}">{{.Sessions}}</span>{{end}}
-  <button type="button" data-revoke-token="{{.Label}}" class="ml-auto px-2.5 py-1 rounded-md text-xs font-semibold border border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white cursor-pointer" data-i18n="tokens.revoke"></button>
-</div>{{else}}<span class="text-slate-500 dark:text-slate-400 text-sm" data-i18n="tokens.none"></span>{{end}}{{end}}
+{{define "tokens"}}{{range .}}<div class="row-line">
+  <span class="font-mono text-sm font-semibold truncate max-w-[14rem]" title="{{.Label}}">{{.Label}}</span>
+  <span class="mono-muted">{{.Prefix}}…</span>
+  {{if .Forever}}<span class="capital-tag" data-i18n="tokens.forever"></span>
+  {{else if .Expired}}<span class="capital-tag-err" data-i18n="tokens.expired"></span>
+  {{else}}<span class="ct-muted" data-i18n="tokens.expiresLabel"></span><time class="ct-muted" datetime="{{.ExpiresAt}}"></time>{{end}}
+  {{if .Used}}<span class="ct-muted" data-i18n="tokens.lastUsed"></span><time class="ct-muted" datetime="{{.LastUsedAt}}"></time>{{else}}<span class="ct-muted" data-i18n="tokens.neverUsed"></span>{{end}}
+  {{if and (not .Revoked) (not .Expired)}}<span class="session-ok" data-i18n="tokens.sessionsCount"></span><span class="session-ok font-mono" data-sessions="{{.Label}}">{{.Sessions}}</span>{{end}}
+  <button type="button" data-revoke-token="{{.Label}}" class="mini-btn-danger" data-i18n="tokens.revoke"></button>
+</div>{{else}}<span class="muted-sm" data-i18n="tokens.none"></span>{{end}}{{end}}
 
-{{define "tokenNew"}}<div class="font-sans whitespace-normal w-full">
-<p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.once"></p>
-<pre id="new-token" data-copy="#new-token" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm break-all select-all cursor-pointer">{{.Token}}</pre>
-<p class="m-0 mt-3 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.setupOnce"></p>
-<pre id="token-setup" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">{{.Setup}}</pre>
-<button type="button" data-copy="#token-setup" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copy"></button>
+{{define "tokenNew"}}<div class="result-wrap">
+<p class="small-label" data-i18n="tokens.once"></p>
+<pre id="new-token" data-copy="#new-token" class="copy-box">{{.Token}}</pre>
+<p class="small-label mt-3" data-i18n="tokens.setupOnce"></p>
+<pre id="token-setup" class="copy-box text-xs leading-relaxed whitespace-pre-wrap">{{.Setup}}</pre>
+<button type="button" data-copy="#token-setup" class="mini-btn mt-1.5" data-i18n="connect.copy"></button>
 </div>{{end}}
 
-{{define "mcp"}}<div class="font-sans whitespace-normal break-normal">
-<p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="mcp.tokenLabel"></p>
-<pre id="mcp-token" data-cmd class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm leading-relaxed whitespace-pre-wrap break-all select-all">{{.Token}}</pre>
-<p class="m-0 mt-3 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="mcp.setupOnce"></p>
-<pre id="mcp-setup" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">{{.Setup}}</pre>
-<button type="button" data-copy="#mcp-setup" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copy"></button>
+{{define "mcp"}}<div class="result-wrap break-normal">
+<p class="small-label" data-i18n="mcp.tokenLabel"></p>
+<pre id="mcp-token" data-cmd class="copy-box leading-relaxed whitespace-pre-wrap">{{.Token}}</pre>
+<p class="small-label mt-3" data-i18n="mcp.setupOnce"></p>
+<pre id="mcp-setup" class="copy-box text-xs leading-relaxed whitespace-pre-wrap">{{.Setup}}</pre>
+<button type="button" data-copy="#mcp-setup" class="mini-btn mt-1.5" data-i18n="connect.copy"></button>
 <details class="mt-3">
   <summary class="text-xs font-semibold text-slate-500 dark:text-slate-400 cursor-pointer select-none" data-i18n="mcp.headerPath"></summary>
-  <pre id="mcp-json" class="m-0 mt-1 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">{{.Config}}</pre>
-  <button type="button" data-copy="#mcp-json" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copy"></button>
-  <p class="m-0 mt-1.5 text-xs text-slate-500 dark:text-slate-400" data-i18n="mcp.headerNote"></p>
+  <pre id="mcp-json" class="copy-box mt-1 text-xs leading-relaxed whitespace-pre-wrap">{{.Config}}</pre>
+  <button type="button" data-copy="#mcp-json" class="mini-btn mt-1.5" data-i18n="connect.copy"></button>
+  <p class="note-tight" data-i18n="mcp.headerNote"></p>
 </details>
-<p class="m-0 mt-3 text-xs text-slate-500 dark:text-slate-400" data-i18n="mcp.note"></p>
+<p class="note mt-3" data-i18n="mcp.note"></p>
 <textarea hidden data-prompt>{{.Prompt}}</textarea>
 </div>{{end}}
 
-{{define "msg"}}<span class="{{if .Err}}text-red-600 dark:text-red-400{{else}}text-emerald-600 dark:text-emerald-400{{end}} text-sm font-medium" data-msg-key="{{.Key}}"
+{{define "msg"}}<span class="{{if .Err}}msg-err{{else}}msg-ok{{end}}" data-msg-key="{{.Key}}"
 {{- if .Err}} data-err="1"{{end}}
 {{- if .IP}} data-ip="{{.IP}}"{{end}}
 {{- if .Size}} data-size="{{.Size}}"{{end}}
@@ -98,19 +98,19 @@
 
 {{define "oobResponse"}}{{template "msg" .Msg}}{{template "oobStatus" .Status}}{{end}}
 
-{{define "denylog"}}{{range .}}<tr class="border-t border-slate-200 dark:border-slate-700">
-  <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.Time}}"></time></td>
-  <td class="py-1.5 px-2 text-sm whitespace-nowrap">{{.Method}}{{if .CN}} &middot; {{.CN}}{{end}}</td>
-  <td class="py-1.5 px-2 font-mono text-xs break-words min-w-[12rem]">{{.Path}}{{if .Image}} ({{.Image}}){{end}}</td>
-  <td class="py-1.5 px-2 font-mono text-xs text-slate-600 dark:text-slate-400 break-all min-w-[16rem]">{{.Reason}}</td>
+{{define "denylog"}}{{range .}}<tr class="tr-line">
+  <td class="td"><time datetime="{{.Time}}"></time></td>
+  <td class="td">{{.Method}}{{if .CN}} &middot; {{.CN}}{{end}}</td>
+  <td class="td-wide">{{.Path}}{{if .Image}} ({{.Image}}){{end}}</td>
+  <td class="td-reason">{{.Reason}}</td>
 </tr>
 {{end}}{{end}}
 
-{{define "connections"}}{{range .}}<tr class="border-t border-slate-200 dark:border-slate-700">
-  <td class="py-1.5 px-2 text-sm font-medium whitespace-nowrap">{{if .CN}}{{.CN}}{{else}}&mdash;{{end}}</td>
-  <td class="py-1.5 px-2 font-mono text-xs whitespace-nowrap">{{.Remote}}</td>
-  <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.First}}"></time></td>
-  <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.Last}}"></time></td>
+{{define "connections"}}{{range .}}<tr class="tr-line">
+  <td class="td-strong">{{if .CN}}{{.CN}}{{else}}&mdash;{{end}}</td>
+  <td class="td-mono">{{.Remote}}</td>
+  <td class="td"><time datetime="{{.First}}"></time></td>
+  <td class="td"><time datetime="{{.Last}}"></time></td>
   <td class="py-1.5 px-2 text-sm tabular-nums">{{.Requests}}</td>
 </tr>
 {{end}}{{end}}
@@ -120,13 +120,13 @@
      index.html). Action buttons confirm via the shared Alpine dialog. */}}
 {{define "containers"}}{{if not .Up}}<span class="text-sm text-red-600 dark:text-red-400" data-i18n="containers.down"></span>
 {{else}}{{range .Rows}}<div class="row-line">
-  <span class="inline-block w-2 h-2 rounded-full {{if .Running}}bg-emerald-500{{else}}bg-slate-300 dark:bg-slate-500{{end}}" title="{{.State}}" aria-label="{{.State}}"></span>
-  <span class="font-mono text-sm font-semibold truncate max-w-[14rem]" title="{{.Name}}">{{.Name}}</span>
+  <span class="ct-dot {{if .Running}}ct-dot-run{{else}}ct-dot-exit{{end}}" title="{{.State}}" aria-label="{{.State}}"></span>
+  <span class="ct-name" title="{{.Name}}">{{.Name}}</span>
   <span class="font-mono ct-muted truncate max-w-[14rem]" title="{{.Image}}">{{.Image}}</span>
   <span class="ct-muted">{{.Status}}</span>
   {{if .Ports}}<span class="font-mono ct-muted break-all">{{.Ports}}</span>{{end}}
   <span class="ct-muted" data-i18n="containers.created"></span><time class="ct-muted" datetime="{{.Created}}"></time>
-  <span class="ml-auto flex items-center gap-2">
+  <span class="ct-actions">
     {{if .Running}}<button type="button" hx-post="/api/containers/{{.ID}}/stop" hx-target="#containers-msg" hx-swap="innerHTML"
       hx-disable="this" hx-confirm=" " data-confirm-title-key="containers.stopTitle" data-confirm-text-key="containers.stopText" data-confirm-name="{{.Name}}"
       class="ct-btn" data-i18n="containers.stop"></button>
@@ -142,22 +142,24 @@
   <details class="ct-panel" data-panel-url="/api/containers/{{.ID}}/logs?tail=200">
     <summary class="ct-summary" data-i18n="containers.logs"></summary>
     <div class="ct-logs" tabindex="0"><span class="ct-muted" data-i18n="containers.logsHint"></span></div>
-    <div class="px-3 pb-2 -mt-1"><button type="button" hx-get="/api/containers/{{.ID}}/logs?tail=200" hx-target="find .ct-logs" hx-swap="innerHTML"
+    <div class="panel-actions"><button type="button" hx-get="/api/containers/{{.ID}}/logs?tail=200" hx-target="find .ct-logs" hx-swap="innerHTML"
       hx-disable="this" class="ct-btn" data-i18n="containers.logsRefresh"></button></div>
   </details>
   {{if .Running}}<details class="ct-panel" data-panel-url="/api/containers/{{.ID}}/stats">
     <summary class="ct-summary" data-i18n="containers.stats"></summary>
     <div class="ct-stats m-2 mt-0 text-sm tabular-nums"><span class="ct-muted" data-i18n="containers.statsHint"></span></div>
-    <div class="px-3 pb-2 -mt-1"><button type="button" hx-get="/api/containers/{{.ID}}/stats" hx-target="find .ct-stats" hx-swap="innerHTML"
+    <div class="panel-actions"><button type="button" hx-get="/api/containers/{{.ID}}/stats" hx-target="find .ct-stats" hx-swap="innerHTML"
       hx-disable="this" class="ct-btn" data-i18n="containers.logsRefresh"></button></div>
   </details>{{end}}
 </div>{{else}}<span class="ct-muted text-sm" data-i18n="containers.none"></span>{{end}}{{end}}{{end}}
 
-{{define "containerLogs"}}<pre class="m-0 whitespace-pre-wrap break-all">{{.Text}}</pre>{{if .Truncated}}<p class="m-0 mt-1 text-xs text-slate-500 dark:text-slate-400" data-i18n="containers.logsTruncated"></p>{{end}}{{end}}
+{{define "containerLogs"}}<pre class="m-0 whitespace-pre-wrap break-all">{{.Text}}</pre>{{if .Truncated}}<p class="note-tight" data-i18n="containers.logsTruncated"></p>{{end}}{{end}}
 
-{{define "containerStats"}}<dl class="grid grid-cols-3 gap-2 m-0">
-  <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.cpu"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.CPU}}</dd></div>
-  <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.mem"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.MemUsed}} / {{.MemLimit}}</dd></div>
-  <div><dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="containers.memPct"></dt><dd class="m-0 text-base font-semibold tabular-nums">{{.MemPct}}</dd></div>
+{{define "containerStats"}}<dl class="stat-grid">
+  <div><dt class="tile-label" data-i18n="containers.cpu"></dt><dd class="stat-value">{{.CPU}}</dd></div>
+  <div><dt class="tile-label" data-i18n="containers.mem"></dt><dd class="stat-value">{{.MemUsed}} / {{.MemLimit}}</dd></div>
+  <div><dt class="tile-label" data-i18n="containers.memPct"></dt><dd class="stat-value">{{.MemPct}}</dd></div>
 </dl>
-{{if eq .MemLimit "—"}}<p class="m-0 mt-1 text-xs text-slate-500 dark:text-slate-400" data-i18n="containers.memNA"></p>{{end}}{{end}}
+{{if eq .MemLimit "—"}}<p class="note-tight" data-i18n="containers.memNA"></p>{{end}}{{end}}
+
+{{define "containerGone"}}<p class="note-tight" data-i18n="containers.goneText"></p>{{end}}

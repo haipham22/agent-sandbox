@@ -8,21 +8,104 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M8 12h16v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2z' fill='white'/%3E%3Cpath d='M11 9h10v3H11z' fill='white' opacity='.7'/%3E%3C/svg%3E">
 <script src="/static/lib/tailwind-4.3.5.browser.js"></script>
 <style type="text/tailwindcss">
-  /* Semantic component classes for the page — Tailwind nesting via @apply,
-     so templates stay readable instead of repeating utility soup. */
+  /* Semantic component classes — Tailwind nesting via @apply, so the markup
+     stays readable. The page has one design: slate surfaces, blue accent,
+     red for anything destructive, emerald for healthy. */
   @layer components {
+    /* scaffold */
+    .shell { @apply max-w-3xl mx-auto px-4; }
+    .site-header { @apply max-w-3xl mx-auto px-4 pt-6 pb-3 flex flex-wrap items-start justify-between gap-3; }
+    .page { @apply max-w-3xl mx-auto px-4 pb-8 grid grid-cols-1 gap-4; }
+    .site-footer { @apply max-w-3xl mx-auto px-4 pb-8 text-sm text-slate-600 dark:text-slate-400; }
+    .banner-wrap { @apply max-w-3xl mx-auto px-4 pb-3; }
+    /* typography */
+    .brand-title { @apply text-xl font-bold tracking-tight m-0; }
+    .tagline { @apply m-0 mt-0.5 text-sm text-slate-600 dark:text-slate-400; }
+    .h2 { @apply text-base font-semibold mt-0 mb-3; }
+    .desc { @apply m-0 mb-3 text-sm text-slate-600 dark:text-slate-400; }
+    .note { @apply m-0 mt-2 text-xs text-slate-600 dark:text-slate-400; }
+    .note-tight { @apply m-0 mt-1 text-xs text-slate-600 dark:text-slate-400; }
+    .muted-sm { @apply text-sm text-slate-600 dark:text-slate-400 m-0; }
+    .label { @apply text-sm text-slate-600 dark:text-slate-400; }
+    .small-label { @apply m-0 mb-1 text-xs font-semibold text-slate-600 dark:text-slate-400; }
+    .mono-muted { @apply font-mono text-xs text-slate-600 dark:text-slate-400; }
+    /* surfaces */
     .card { @apply bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5; }
+    .card-danger { @apply bg-white dark:bg-slate-800 border border-red-300 dark:border-red-500/50 rounded-xl p-5; }
+    .banner-danger { @apply m-0 rounded-lg border border-red-300 dark:border-red-500/50 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-sm font-medium text-red-700 dark:text-red-300; }
+    .warn-box { @apply m-0 mt-3 rounded-lg border border-amber-300 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300; }
+    .code-box { @apply m-0 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-96 overflow-auto focus-visible:outline-2 focus-visible:outline-blue-600; }
+    .copy-box { @apply m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm break-all select-all cursor-pointer; }
+    .new-token-box { @apply empty:hidden min-w-0 mb-2 rounded-lg border border-blue-300 dark:border-blue-500/50 bg-blue-50 dark:bg-blue-500/10 p-3; }
+    .subpanel { @apply mt-4 rounded-lg border border-slate-200 dark:border-slate-700; }
+    .subpanel-summary-lg { @apply px-3 py-2 text-base font-semibold cursor-pointer select-none; }
+    .subpanel-summary-sm { @apply px-3 py-2 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none; }
+    .subpanel-body { @apply px-3 pb-3; }
+    .result-wrap { @apply font-sans whitespace-normal w-full; }
+    /* status tiles */
+    .tile-grid { @apply grid grid-cols-2 sm:grid-cols-3 gap-2.5 m-0; }
+    .tile { @apply rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5; }
+    .tile-label { @apply text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400; }
+    .tile-value { @apply mt-0.5 text-lg font-semibold tabular-nums; }
+    .stat-grid { @apply grid grid-cols-3 gap-2 m-0; }
+    .stat-value { @apply m-0 text-base font-semibold tabular-nums; }
+    /* forms */
+    .input { @apply rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-2 font-mono text-sm focus:outline-2 focus:outline-blue-600; }
+    .field-msg { @apply m-0 mt-2 min-h-5 text-sm; }
+    /* buttons */
+    .btn-primary { @apply px-3.5 py-2 rounded-lg border border-transparent text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 focus:outline-2 focus:outline-blue-600 cursor-pointer; }
+    .btn-secondary { @apply px-3.5 py-2 rounded-lg text-sm font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer; }
+    .btn-danger { @apply px-3.5 py-2 rounded-lg text-sm font-semibold border border-red-600 text-red-700 dark:text-red-400 hover:bg-red-600 hover:text-white cursor-pointer; }
+    .btn-neutral { @apply px-3.5 py-2 rounded-lg text-sm font-semibold border border-slate-300 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer; }
+    .btn-danger-solid { @apply px-3.5 py-2 rounded-lg text-sm font-semibold text-white bg-red-600 hover:bg-red-700 cursor-pointer; }
+    .mini-btn { @apply px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer; }
+    .mini-btn-danger { @apply ml-auto px-2.5 py-1 rounded-md text-xs font-semibold border border-red-300 dark:border-red-500/50 text-red-700 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white cursor-pointer; }
+    .tab-btn { @apply px-3 py-1.5 text-xs font-semibold border cursor-pointer first:rounded-l-lg last:rounded-r-lg; }
+    .tab-on { @apply border-blue-600 bg-blue-600 text-white; }
+    .tab-off { @apply border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400; }
+    .pill { @apply px-3 py-1.5 text-xs font-semibold rounded-full border cursor-pointer text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-600 bg-transparent aria-selected:text-white aria-selected:bg-blue-600 aria-selected:border-blue-600; }
+    .pill-sm { @apply px-2.5 py-1 text-[11px] font-semibold rounded-full border cursor-pointer text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 bg-transparent aria-selected:text-white aria-selected:bg-slate-600 aria-selected:border-slate-600; }
+    .chip { @apply px-3 py-1.5 rounded-full border text-xs font-mono cursor-pointer border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-600 aria-pressed:bg-blue-600 aria-pressed:border-blue-600 aria-pressed:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600; }
+    /* row + table vocabulary */
     .row-line { @apply flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-700 py-1.5; }
+    .tr-line { @apply border-t border-slate-200 dark:border-slate-700; }
+    .td { @apply py-1.5 px-2 text-sm whitespace-nowrap; }
+    .td-strong { @apply py-1.5 px-2 text-sm font-medium whitespace-nowrap; }
+    .td-mono { @apply py-1.5 px-2 font-mono text-xs whitespace-nowrap; }
+    .td-wide { @apply py-1.5 px-2 font-mono text-xs break-words min-w-[12rem]; }
+    .td-reason { @apply py-1.5 px-2 font-mono text-xs text-slate-600 dark:text-slate-400 break-all min-w-[16rem]; }
+    .data-table { @apply w-full border-collapse; }
+    .th { @apply text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap; }
+    .table-empty { @apply m-2 mt-3 text-sm text-slate-500 dark:text-slate-400; }
+    /* containers section */
     .ct-btn { @apply px-2.5 py-1 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-600 hover:bg-slate-600 hover:border-slate-600 hover:text-white active:bg-slate-700 cursor-pointer; }
     /* Touch devices need fatter targets than the desktop compact tier. */
     @media (pointer: coarse) {
       .ct-btn { @apply px-3 py-1.5; }
     }
     .ct-btn-danger { @apply border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white; }
-    .ct-muted { @apply text-xs text-slate-500 dark:text-slate-400; }
+    .ct-muted { @apply text-xs text-slate-600 dark:text-slate-400; }
+    .ct-dot { @apply inline-block w-2 h-2 rounded-full; }
+    .ct-dot-run { @apply bg-emerald-500; }
+    .ct-dot-exit { @apply bg-slate-300 dark:bg-slate-500; }
+    .ct-name { @apply font-mono text-sm font-semibold truncate max-w-[14rem]; }
+    .ct-actions { @apply ml-auto flex items-center gap-2; }
     .ct-panel { @apply w-full border border-slate-200 dark:border-slate-600 rounded-lg; }
     .ct-summary { @apply px-3 py-1.5 text-xs font-semibold cursor-pointer select-none; }
     .ct-logs { @apply m-2 mt-0 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2 font-mono text-[12.5px] leading-relaxed whitespace-pre-wrap break-all max-h-64 overflow-auto; }
+    .panel-actions { @apply px-3 pb-2 -mt-1; }
+    /* messages and dialog */
+    .msg-ok { @apply text-emerald-600 dark:text-emerald-400 text-sm font-medium; }
+    .msg-err { @apply text-red-600 dark:text-red-400 text-sm font-medium; }
+    .status-ok { @apply text-sm font-medium text-emerald-600 dark:text-emerald-400; }
+    .status-err { @apply text-sm font-medium text-red-600 dark:text-red-400; }
+    .capital-tag { @apply text-[11px] font-semibold uppercase text-slate-600 dark:text-slate-400; }
+    .capital-tag-err { @apply text-[11px] font-semibold uppercase text-red-600 dark:text-red-400; }
+    .session-ok { @apply text-xs text-emerald-700 dark:text-emerald-400; }
+    .dlg { @apply m-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-5 max-w-md w-[calc(100%-2rem)] backdrop:bg-black/45; }
+    .dlg-title { @apply text-base font-semibold mt-0 mb-2; }
+    .dlg-text { @apply m-0 mb-4 text-sm text-slate-500 dark:text-slate-400; }
+    .dlg-actions { @apply flex justify-end gap-2; }
   }
 </style>
 <style>
@@ -36,97 +119,91 @@
 </style>
 </head>
 <body x-data="sandbox" class="bg-slate-100 dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-sans antialiased">
-<header class="max-w-3xl mx-auto px-4 pt-6 pb-3 flex flex-wrap items-start justify-between gap-3">
-  <div class="flex items-center gap-3">
+<header class="site-header">
+  <div class="brand-row flex items-center gap-3">
     <svg class="w-10 h-10 text-blue-600 dark:text-blue-400 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M3 13h4v4H3zM8 13h4v4H8zM13 13h4v4h-4zM8 8h4v4H8zM13 8h4v4h-4zM13 3h4v4h-4z"/>
       <path d="M19.6 11.2c.5-.3 1.6-.5 2.2-.3.3-1-.1-2-.4-2.4-.1-.2-.3-.2-.4-.1-.9 1.6-2.2 1.9-2.2 1.9" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
     </svg>
     <div>
-      <h1 class="text-xl font-bold tracking-tight m-0">agent-sandbox</h1>
-      <p class="m-0 mt-0.5 text-sm text-slate-600 dark:text-slate-400" data-i18n="tagline"></p>
+      <h1 class="brand-title">agent-sandbox</h1>
+      <p class="tagline" data-i18n="tagline"></p>
     </div>
   </div>
   <div class="flex" role="group" aria-label="Language">
-    <button type="button" @click="setLang('vi')" :class="lang === 'vi' ? tabOn : tabOff" class="first:rounded-l-lg last:rounded-r-lg">VI</button>
-    <button type="button" @click="setLang('en')" :class="lang === 'en' ? tabOn : tabOff" class="first:rounded-l-lg last:rounded-r-lg">EN</button>
+    <button type="button" @click="setLang('vi')" :class="lang === 'vi' ? 'tab-on' : 'tab-off'" class="tab-btn">VI</button>
+    <button type="button" @click="setLang('en')" :class="lang === 'en' ? 'tab-on' : 'tab-off'" class="tab-btn">EN</button>
   </div>
 </header>
-<div id="conn-lost" hidden class="max-w-3xl mx-auto px-4 pb-3" role="status" aria-live="polite">
-  <p class="m-0 rounded-lg border border-red-300 dark:border-red-500/50 bg-red-50 dark:bg-red-500/10 px-3 py-2 text-sm font-medium text-red-700 dark:text-red-300" data-i18n="error.offline"></p>
+<div id="conn-lost" hidden class="banner-wrap" role="status" aria-live="polite">
+  <p class="banner-danger" data-i18n="error.offline"></p>
 </div>
-<main class="max-w-3xl mx-auto px-4 pb-8 grid grid-cols-1 gap-4">
-  <section class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5">
-    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="status.title"></h2>
+<main class="page">
+  <section class="card">
+    <h2 class="h2" data-i18n="status.title"></h2>
     <div id="status-body" hx-get="/api/status" hx-trigger="load, every 5s" hx-swap="innerHTML">
-      <p class="text-sm text-slate-500 dark:text-slate-400 m-0" data-i18n="status.loading"></p>
+      <p class="muted-sm" data-i18n="status.loading"></p>
     </div>
   </section>
 
   <section class="card">
-    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="containers.title"></h2>
-    <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="containers.desc"></p>
+    <h2 class="h2" data-i18n="containers.title"></h2>
+    <p class="desc" data-i18n="containers.desc"></p>
     <div id="containers-body" hx-get="/api/containers"
-      hx-trigger="load, sandbox-refresh from:body [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)], every 5s [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)]"
+      hx-trigger="load, sandbox-refresh [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)] from:body, every 5s [!Array.from(document.getElementById('containers-body').querySelectorAll('details')).some((d)=>d.open)]"
       hx-swap="innerMorph">
-      <p class="text-sm text-slate-500 dark:text-slate-400 m-0" data-i18n="containers.loading"></p>
+      <p class="muted-sm" data-i18n="containers.loading"></p>
     </div>
-    <p id="containers-msg" class="m-0 mt-2 min-h-5 text-sm"></p>
+    <p id="containers-msg" class="field-msg"></p>
   </section>
 
-  <section class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5" x-data="{copied: false, copyFailed: false}">
-    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="connect.title"></h2>
-    <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="connect.desc"></p>
+  <section class="card" x-data="{copied: false, copyFailed: false}">
+    <h2 class="h2" data-i18n="connect.title"></h2>
+    <p class="desc" data-i18n="connect.desc"></p>
     <form id="ip-form" class="flex flex-wrap items-center gap-2" hx-post="/api/hostip" hx-target="#ip-msg" hx-swap="innerHTML">
-      <label for="ip-input" class="text-sm text-slate-500 dark:text-slate-400" data-i18n="connect.ipLabel"></label>
+      <label for="ip-input" class="label" data-i18n="connect.ipLabel"></label>
       <div id="ip-choices" class="flex flex-wrap gap-1.5" role="group" aria-label="Host IP"
         hx-get="/api/hostips" hx-trigger="load, sandbox-refresh from:body" hx-swap="innerHTML"></div>
       <input id="ip-input" name="ip" type="text" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="connect.ipCustom"
-        class="flex-1 min-w-40 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 font-mono text-sm focus:outline-2 focus:outline-blue-600">
-      <button type="submit" id="ip-save" class="px-3.5 py-2 rounded-lg border border-transparent text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 focus:outline-2 focus:outline-blue-600 cursor-pointer" data-i18n="connect.save"></button>
+        class="input flex-1 min-w-40 bg-slate-50 dark:bg-slate-900">
+      <button type="submit" id="ip-save" class="btn-primary" data-i18n="connect.save"></button>
     </form>
-    <p class="m-0 mt-2 min-h-5 text-sm" id="ip-msg"></p>
+    <p class="field-msg" id="ip-msg"></p>
 
     <div class="flex flex-wrap items-center gap-1.5 mt-4 mb-2" role="group" aria-label="Connection type">
-      <button type="button" data-conn="mcp" aria-selected="true" data-i18n="connect.typeMCP"
-        class="px-3 py-1.5 text-xs font-semibold rounded-full border cursor-pointer text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-600 bg-transparent aria-selected:text-white aria-selected:bg-blue-600 aria-selected:border-blue-600"></button>
-      <span class="ml-3 text-xs text-slate-500 dark:text-slate-500" data-i18n="connect.advancedCli"></span>
-      <button type="button" data-conn="shell" aria-selected="false" data-i18n="connect.typeShell"
-        class="px-2.5 py-1 text-[11px] font-semibold rounded-full border cursor-pointer text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 bg-transparent aria-selected:text-white aria-selected:bg-slate-600 aria-selected:border-slate-600"></button>
-      <button type="button" data-conn="powershell" aria-selected="false" data-i18n="connect.typePS"
-        class="px-2.5 py-1 text-[11px] font-semibold rounded-full border cursor-pointer text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 bg-transparent aria-selected:text-white aria-selected:bg-slate-600 aria-selected:border-slate-600"></button>
+      <button type="button" data-conn="mcp" aria-selected="true" data-i18n="connect.typeMCP" class="pill"></button>
+      <span class="note-tight ml-3" data-i18n="connect.advancedCli"></span>
+      <button type="button" data-conn="shell" aria-selected="false" data-i18n="connect.typeShell" class="pill-sm"></button>
+      <button type="button" data-conn="powershell" aria-selected="false" data-i18n="connect.typePS" class="pill-sm"></button>
     </div>
     <div class="flex flex-wrap items-center gap-2 mb-2">
-      <label for="label-input" class="text-sm text-slate-500 dark:text-slate-400" data-i18n="connect.labelLabel"></label>
+      <label for="label-input" class="label" data-i18n="connect.labelLabel"></label>
       <input id="label-input" type="text" maxlength="32" pattern="[A-Za-z0-9\-]*" autocomplete="off" spellcheck="false"
         data-i18n-placeholder="connect.labelPlaceholder"
-        class="flex-1 min-w-36 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-mono text-sm focus:outline-2 focus:outline-blue-600">
+        class="input flex-1 min-w-36 px-3 py-1.5">
     </div>
-    <div id="connect-out" tabindex="0"
-      class="m-0 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-96 overflow-auto focus-visible:outline-2 focus-visible:outline-blue-600"><span class="text-slate-500" data-i18n="connect.empty"></span></div>
+    <div id="connect-out" tabindex="0" class="code-box"><span class="text-slate-500" data-i18n="connect.empty"></span></div>
     <div class="flex flex-wrap items-center gap-2.5 mt-2.5">
-      <button type="button" id="gen-btn"
-        class="px-3.5 py-2 rounded-lg border border-transparent text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
-        data-i18n="connect.generate"></button>
+      <button type="button" id="gen-btn" class="btn-primary" data-i18n="connect.generate"></button>
       <button type="button" id="copy-btn" @click="copied = await copyCmd(); copyFailed = !copied"
-        class="px-3.5 py-2 rounded-lg text-sm font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copyToken"></button>
+        class="btn-secondary" data-i18n="connect.copyToken"></button>
       <button type="button" id="copy-prompt-btn" @click="copied = await copyPrompt(); copyFailed = !copied"
-        class="px-3.5 py-2 rounded-lg text-sm font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copyPrompt"></button>
-      <span x-show="copied" x-transition.opacity class="text-sm font-medium text-emerald-600 dark:text-emerald-400" data-i18n="connect.copied"></span>
-      <span x-show="!copied && copyFailed" x-transition.opacity class="text-sm font-medium text-red-600 dark:text-red-400" data-i18n="connect.copyFail"></span>
+        class="btn-secondary" data-i18n="connect.copyPrompt"></button>
+      <span x-show="copied" x-transition.opacity class="status-ok" data-i18n="connect.copied"></span>
+      <span x-show="!copied && copyFailed" x-transition.opacity class="status-err" data-i18n="connect.copyFail"></span>
     </div>
-    <p class="m-0 mt-3 rounded-lg border border-amber-300 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300" data-i18n="connect.warning"></p>
-    <p class="m-0 mt-2 text-xs text-slate-500 dark:text-slate-400" data-i18n="connect.tokenNote"></p>
+    <p class="warn-box" data-i18n="connect.warning"></p>
+    <p class="note" data-i18n="connect.tokenNote"></p>
 
-    <details class="mt-4 rounded-lg border border-slate-200 dark:border-slate-700" open>
-      <summary class="px-3 py-2 text-base font-semibold cursor-pointer select-none" data-i18n="tokens.title"></summary>
-      <div class="px-3 pb-3">
-        <p class="m-0 mb-2 text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.desc"></p>
+    <details class="subpanel" open>
+      <summary class="subpanel-summary-lg" data-i18n="tokens.title"></summary>
+      <div class="subpanel-body">
+        <p class="note-tight mb-2" data-i18n="tokens.desc"></p>
         <div class="flex flex-wrap items-center gap-2">
           <input id="token-label" type="text" maxlength="32" pattern="[A-Za-z0-9\-]*" autocomplete="off" spellcheck="false"
             data-i18n-placeholder="tokens.labelPlaceholder"
-            class="w-44 h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-mono text-sm focus:outline-2 focus:outline-blue-600">
-          <select id="token-expiry" class="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm focus:outline-2 focus:outline-blue-600">
+            class="input w-44 h-9">
+          <select id="token-expiry" class="input h-9">
             <option value="1m" data-i18n="tokens.ex1m" selected></option>
             <option value="1w" data-i18n="tokens.ex1w"></option>
             <option value="3m" data-i18n="tokens.ex3m"></option>
@@ -134,103 +211,98 @@
             <option value="custom" data-i18n="tokens.exCustom"></option>
             <option value="forever" data-i18n="tokens.exForever"></option>
           </select>
-          <input id="token-date" type="date" class="hidden h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm">
-          <button type="button" id="token-create" class="h-9 px-3 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer" data-i18n="tokens.create"></button>
+          <input id="token-date" type="date" class="input hidden h-9">
+          <button type="button" id="token-create" class="btn-primary" data-i18n="tokens.create"></button>
         </div>
         <p id="token-msg" class="m-0 mt-1.5 min-h-4 text-xs text-red-600 dark:text-red-400"></p>
         <!-- The freshly minted token lives here, outside the polled list, so
              the 10 s refresh can never wipe it before it is copied. -->
-        <div id="token-new" class="empty:hidden min-w-0 mb-2 rounded-lg border border-blue-300 dark:border-blue-500/50 bg-blue-50 dark:bg-blue-500/10 p-3"></div>
+        <div id="token-new" class="new-token-box"></div>
         <div id="token-list" class="m-0 overflow-auto max-h-80"
           hx-get="/api/tokens" hx-trigger="load, every 10s, sandbox-refresh from:body" hx-swap="innerHTML"></div>
       </div>
     </details>
 
 
-    <details class="mt-3 rounded-lg border border-slate-200 dark:border-slate-700">
-      <summary class="px-3 py-2 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none" data-i18n="connect.advanced"
+    <details class="subpanel mt-3">
+      <summary class="subpanel-summary-sm" data-i18n="connect.advanced"
         hx-get="/api/connect?format=shell" hx-target="#adv-shell" hx-swap="innerHTML"></summary>
       <pre id="adv-shell" tabindex="0"
-        class="m-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all max-h-60 overflow-auto select-all"><span class="text-slate-500" data-i18n="connect.advancedHint"></span></pre>
+        class="code-box m-2 p-3 max-h-60 select-all text-[11px]"><span class="text-slate-500" data-i18n="connect.advancedHint"></span></pre>
       <p class="m-2 mt-0 text-xs text-red-600 dark:text-red-400" data-i18n="connect.advancedWarn"></p>
     </details>
   </section>
 
-  <section class="bg-white dark:bg-slate-800 border border-red-300 dark:border-red-500/50 rounded-xl p-5">
-    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="revoke.title"></h2>
-    <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="revoke.desc"></p>
-    <button type="button" id="revoke-btn"
-      class="px-3.5 py-2 rounded-lg text-sm font-semibold border border-red-600 text-red-600 dark:text-red-400 hover:bg-red-600 hover:text-white cursor-pointer"
+  <section class="card-danger">
+    <h2 class="h2" data-i18n="revoke.title"></h2>
+    <p class="desc" data-i18n="revoke.desc"></p>
+    <button type="button" id="revoke-btn" class="btn-danger"
       hx-post="/api/revoke" hx-target="#revoke-msg" hx-swap="innerHTML" hx-confirm=" "
       data-confirm-title-key="revoke.confirmTitle" data-confirm-text-key="revoke.confirmText" data-i18n="revoke.button"></button>
-    <p class="m-0 mt-2 min-h-5 text-sm" id="revoke-msg"></p>
+    <p class="field-msg" id="revoke-msg"></p>
   </section>
 
-  <section class="bg-white dark:bg-slate-800 border border-red-300 dark:border-red-500/50 rounded-xl p-5">
-    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="clean.title"></h2>
-    <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="clean.desc"></p>
-    <button type="button" id="clean-btn"
-      class="px-3.5 py-2 rounded-lg text-sm font-semibold border border-red-600 text-red-600 dark:text-red-400 hover:bg-red-600 hover:text-white cursor-pointer"
+  <section class="card-danger">
+    <h2 class="h2" data-i18n="clean.title"></h2>
+    <p class="desc" data-i18n="clean.desc"></p>
+    <button type="button" id="clean-btn" class="btn-danger"
       hx-post="/api/clean" hx-target="#clean-msg" hx-swap="innerHTML" hx-confirm=" "
       data-confirm-title-key="clean.confirmTitle" data-confirm-text-key="clean.confirmText" data-i18n="clean.button"></button>
-    <p class="m-0 mt-2 min-h-5 text-sm" id="clean-msg"></p>
+    <p class="field-msg" id="clean-msg"></p>
   </section>
 
-  <section class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5">
-    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="conn.title"></h2>
-    <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="conn.desc"></p>
+  <section class="card">
+    <h2 class="h2" data-i18n="conn.title"></h2>
+    <p class="desc" data-i18n="conn.desc"></p>
     <div class="overflow-x-auto">
-      <table class="w-full border-collapse">
+      <table class="data-table">
         <thead>
           <tr>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.cn"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.remote"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.firstSeen"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.lastSeen"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.requests"></th>
+            <th class="th" data-i18n="conn.cn"></th>
+            <th class="th" data-i18n="conn.remote"></th>
+            <th class="th" data-i18n="conn.firstSeen"></th>
+            <th class="th" data-i18n="conn.lastSeen"></th>
+            <th class="th" data-i18n="conn.requests"></th>
           </tr>
         </thead>
         <tbody id="conn-body" hx-get="/api/connections" hx-trigger="load, every 10s" hx-swap="innerHTML"></tbody>
       </table>
     </div>
-    <p id="conn-empty" class="m-2 mt-3 text-sm text-slate-500 dark:text-slate-400" hidden data-i18n="conn.empty"></p>
+    <p id="conn-empty" class="table-empty" hidden data-i18n="conn.empty"></p>
   </section>
 
-  <section class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5">
-    <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="deny.title"></h2>
-    <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="deny.desc"></p>
+  <section class="card">
+    <h2 class="h2" data-i18n="deny.title"></h2>
+    <p class="desc" data-i18n="deny.desc"></p>
     <div class="overflow-x-auto">
-      <table class="w-full border-collapse">
+      <table class="data-table">
         <thead>
           <tr>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.time"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.method"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.path"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.reason"></th>
+            <th class="th" data-i18n="deny.time"></th>
+            <th class="th" data-i18n="deny.method"></th>
+            <th class="th" data-i18n="deny.path"></th>
+            <th class="th" data-i18n="deny.reason"></th>
           </tr>
         </thead>
         <tbody id="deny-body" hx-get="/api/denylog" hx-trigger="load, every 5s" hx-swap="innerHTML"></tbody>
       </table>
     </div>
-    <p id="deny-empty" class="m-2 mt-3 text-sm text-slate-500 dark:text-slate-400" hidden data-i18n="deny.empty"></p>
+    <p id="deny-empty" class="table-empty" hidden data-i18n="deny.empty"></p>
   </section>
 </main>
 
-<footer class="max-w-3xl mx-auto px-4 pb-8 text-sm text-slate-600 dark:text-slate-400">
+<footer class="site-footer">
   <p class="m-1" data-i18n="footer.note"></p>
 </footer>
 
-<dialog id="confirm" x-ref="dlg"
-  class="m-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-5 max-w-md w-[calc(100%-2rem)] backdrop:bg-black/45"
+<dialog id="confirm" x-ref="dlg" class="dlg"
   x-effect="$store.confirm.open ? $refs.dlg.showModal() : $refs.dlg.close()"
   @cancel="$store.confirm.answer(false)">
-  <h3 class="text-base font-semibold mt-0 mb-2" x-text="$store.confirm.title"></h3>
-  <p class="m-0 mb-4 text-sm text-slate-500 dark:text-slate-400" x-text="$store.confirm.text"></p>
-  <div class="flex justify-end gap-2">
-    <button type="button" @click="$store.confirm.answer(false)" data-i18n="dialog.cancel"
-      class="px-3.5 py-2 rounded-lg text-sm font-semibold border border-slate-300 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"></button>
-    <button type="button" @click="$store.confirm.answer(true)" data-i18n="dialog.confirm"
-      class="px-3.5 py-2 rounded-lg text-sm font-semibold text-white bg-red-600 hover:bg-red-700 cursor-pointer"></button>
+  <h3 class="dlg-title" x-text="$store.confirm.title"></h3>
+  <p class="dlg-text" x-text="$store.confirm.text"></p>
+  <div class="dlg-actions">
+    <button type="button" @click="$store.confirm.answer(false)" data-i18n="dialog.cancel" class="btn-neutral"></button>
+    <button type="button" @click="$store.confirm.answer(true)" data-i18n="dialog.confirm" class="btn-danger-solid"></button>
   </div>
 </dialog>
 

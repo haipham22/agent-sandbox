@@ -174,10 +174,14 @@ func (h *handler) containerLogs(w http.ResponseWriter, r *http.Request) {
 		tail = 200
 	}
 	tail = min(tail, 500)
-	text, truncated, err := h.docker.containerLogs(r.Context(), r.PathValue("id"), tail)
+	text, truncated, gone, err := h.docker.containerLogs(r.Context(), r.PathValue("id"), tail)
 	if err != nil {
 		h.opts.Logger.Warnw("container logs failed", "id", r.PathValue("id")[:min(12, len(r.PathValue("id")))], "error", err)
 		fail(w, http.StatusBadGateway, "cannot read the container logs — is the inner Docker daemon running?")
+		return
+	}
+	if gone {
+		h.render(w, http.StatusOK, "containerGone", nil)
 		return
 	}
 	h.render(w, http.StatusOK, "containerLogs", containerLogsView{Text: text, Truncated: truncated})
@@ -189,10 +193,14 @@ func (h *handler) containerStats(w http.ResponseWriter, r *http.Request) {
 	if !h.containerPathOK(w, r.PathValue("id")) {
 		return
 	}
-	s, err := h.docker.containerStats(r.Context(), r.PathValue("id"))
+	s, gone, err := h.docker.containerStats(r.Context(), r.PathValue("id"))
 	if err != nil {
 		h.opts.Logger.Warnw("container stats failed", "id", r.PathValue("id")[:min(12, len(r.PathValue("id")))], "error", err)
 		fail(w, http.StatusBadGateway, "cannot read the container stats — is the inner Docker daemon running?")
+		return
+	}
+	if gone {
+		h.render(w, http.StatusOK, "containerGone", nil)
 		return
 	}
 	h.render(w, http.StatusOK, "containerStats", statsViewFor(s))

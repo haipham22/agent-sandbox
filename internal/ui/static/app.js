@@ -87,8 +87,8 @@ function refreshText() {
 document.addEventListener('alpine:init', () => {
   Alpine.data('sandbox', () => ({
     lang: 'vi',
-    tabOn: 'px-3 py-1.5 text-xs font-semibold border border-blue-600 bg-blue-600 text-white cursor-pointer',
-    tabOff: 'px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-pointer',
+    tabOn: 'tab-on',
+    tabOff: 'tab-off',
     async init() {
       let saved = null;
       try { saved = localStorage.getItem('agent-sandbox.lang'); } catch (e) { /* no storage */ }
@@ -197,26 +197,34 @@ document.body.addEventListener('htmx:response:error', (e) => {
 /* Replace hx-confirm's window.confirm with the Alpine-stored dialog. */
 /* htmx 4 queues triggering events while a request is in flight and replays
    the whole chain (confirm included) when the response lands — a "ghost"
-   dialog ~10s after a slow stop. Suppress exactly one replay per issued
-   request; a dialog that is already up also drops the new ask (F5). */
-const confirmSuppress = new WeakSet();
+   dialog ~10s after a slow stop. Suppress confirm replays for a short
+   window after each issued request (a queued replay lands right when the
+   response does; a later real click must work). A dialog that is already
+   up also drops the new ask. */
+const confirmSuppress = new Map(); // element -> expiry timestamp
+const SUPPRESS_MS = 12000; // a slow stop/restart answers within ~10 s
 document.body.addEventListener('htmx:confirm', (e) => {
   // htmx 4 moved the element into detail.ctx.sourceElement (detail.elt is gone).
   const elt = (e.detail.ctx && e.detail.ctx.sourceElement) || e.target;
   const titleKey = elt.getAttribute && elt.getAttribute('data-confirm-title-key');
   if (!titleKey) return;
   const store = Alpine.store('confirm');
-  if (store.open || confirmSuppress.delete(elt)) {
+  const until = confirmSuppress.get(elt) || 0;
+  if (store.open || Date.now() < until) {
     e.detail.dropRequest();
+    // Say so — a dropped action must never look like a done action.
+    const box = document.getElementById('containers-msg');
+    if (box) box.textContent = t('containers.pending');
     return;
   }
+  if (until) confirmSuppress.delete(elt); // expired — a real click again
   const name = elt.getAttribute('data-confirm-name');
   e.preventDefault();
   store
     .ask(titleKey, elt.getAttribute('data-confirm-text-key'), name ? { name } : null)
     .then((ok) => {
       if (ok) {
-        confirmSuppress.add(elt); // eat the queued replay when this lands
+        confirmSuppress.set(elt, Date.now() + SUPPRESS_MS); // eat the queued replay
         e.detail.issueRequest(true);
       }
     });
