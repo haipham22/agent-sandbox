@@ -5,6 +5,9 @@
 # local env
 .env
 
+# internal planning notes — not part of the public repo
+PLAN.md
+
 # certificates must never be committed
 *.pem
 *.key
