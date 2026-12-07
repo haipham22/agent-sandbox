@@ -1,0 +1,34 @@
+{
+  "name": "@haipham22/agent-sandbox",
+  "version": "0.1.0",
+  "description": "MCP server that connects an AI agent to an agent-sandbox Docker daemon with a one-time token. Nothing is written to disk.",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "bin": {
+    "agent-sandbox": "bin/agent-sandbox.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@12.22.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/haipham22/agent-sandbox.git",
+    "directory": "mcp"
+  },
+  "keywords": [
+    "mcp",
+    "docker",
+    "sandbox",
+    "ai-agent",
+    "claude"
+  ],
+  "scripts": {
+    "test": "node --test"
+  }
+}

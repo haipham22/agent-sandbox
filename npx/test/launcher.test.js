@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { pickHostIP } from '../src/host-ip.js';
+import { banner, runArgs } from '../src/launcher.js';
+import { formatLogLine } from '../src/sandbox-log.js';
+
+const v4 = (address, internal = false) => ({ address, family: 'IPv4', internal });
+
+test('pickHostIP prefers wired LAN, skips virtual and overlay interfaces', () => {
+  const got = pickHostIP({
+    lo: [v4('127.0.0.1', true)],
+    docker0: [v4('172.17.0.1')],
+    'br-1234': [v4('172.18.0.1')],
+    tailscale0: [v4('100.101.1.2')],
+    CloudflareWARP: [v4('172.16.0.2')],
+    wlp2s0: [v4('192.168.110.41')],
+    enx00e04c: [v4('192.168.110.24'), { address: 'fe80::1', family: 'IPv6', internal: false }],
+  });
+  assert.equal(got.ip, '192.168.110.24');
+  assert.deepEqual(got.candidates.map((c) => c.ip), ['192.168.110.24', '192.168.110.41']);
+});
+
+test('pickHostIP accepts numeric families and reports when nothing fits', () => {
+  assert.equal(pickHostIP({ en0: [{ address: '10.0.0.7', family: 4, internal: false }] }).ip, '10.0.0.7');
+  assert.equal(pickHostIP({ tailscale0: [v4('100.64.0.1')], lo: [v4('127.0.0.1', true)] }).ip, null);
+  assert.equal(pickHostIP({ eth0: [v4('8.8.8.8')] }).ip, null, 'public addresses are not LAN');
+});
+
+test('runArgs publishes the UI on localhost only and keeps state in named volumes', () => {
+  const args = runArgs({ image: 'agent-sandbox:dev', name: 'agent-sandbox', hostIP: '192.168.1.5' });
+  assert.ok(args.includes('127.0.0.1:8080:8080'));
+  assert.ok(args.includes('2378:2378'));
+  assert.ok(args.includes('29300-29399:29300-29399'));
+  assert.ok(args.includes('agent-sandbox-docker:/var/lib/docker'));
+  assert.ok(args.includes('SANDBOX_HOST_IP=192.168.1.5'));
+  assert.equal(args.at(-1), 'agent-sandbox:dev');
+  assert.ok(!args.includes('--memory'));
+  assert.ok(runArgs({ image: 'i', name: 'n', hostIP: 'x', memory: '6g' }).includes('6g'));
+});
+
+test('formatLogLine shows sandboxd events and denies, hides noise unless verbose', () => {
+  const event = JSON.stringify({ time: '2026-12-07T09:00:01.5Z', level: 'INFO', msg: 'listening', listener: 'MCP (HTTP)', port: 2378 });
+  assert.equal(formatLogLine(event, false), '09:00:01 INFO  listening listener=MCP (HTTP) port=2378');
+
+  const allow = JSON.stringify({ time: '2026-12-07T09:00:02Z', level: 'INFO', msg: 'api request', decision: 'allow', method: 'GET', path: '/v1/x' });
+  assert.equal(formatLogLine(allow, false), null);
+  assert.match(formatLogLine(allow, true), /allow GET \/v1\/x/);
+
+  const deny = JSON.stringify({ time: '2026-12-07T09:00:03Z', level: 'WARN', msg: 'api request', decision: 'deny', cn: 'mcp-web', method: 'POST', path: '/containers/create', reason: 'agent-sandbox: nope' });
+  assert.equal(formatLogLine(deny, false), '09:00:03 WARN  deny mcp-web POST /containers/create — agent-sandbox: nope');
+
+  const cliErr = 'docker: Error response from daemon: ports are not available: exposing port TCP 0.0.0.0:29308';
+  assert.equal(formatLogLine(cliErr, false), `  ${cliErr}`, 'docker CLI errors are never hidden');
+  assert.match(formatLogLine('latest: Pulling from haipham22/agent-sandbox', false), /Pulling from/);
+
+  const dockerd = 'time="2026-12-07T09:00:00Z" level=info msg="Starting up"';
+  assert.equal(formatLogLine(dockerd, false), null);
+  assert.match(formatLogLine(dockerd, true), /\[dockerd\]/);
+});
+
+test('banner tells the owner exactly what the agent machine needs', () => {
+  const text = banner({ url: 'http://192.168.1.5:2378/mcp', setup: 'claude mcp add --transport http sandbox http://192.168.1.5:2378/mcp', token: 'a'.repeat(64) });
+  assert.match(text, /claude mcp add --transport http sandbox http:\/\/192\.168\.1\.5:2378\/mcp/);
+  assert.match(text, /a{64}/);
+  assert.match(text, /http:\/\/localhost:8080/);
+});

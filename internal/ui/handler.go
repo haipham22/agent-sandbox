@@ -26,7 +26,6 @@ import (
 	"errors"
 	"html/template"
 	"io/fs"
-	"log"
 	"net"
 	"net/http"
 	"regexp"
@@ -34,6 +33,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/haipham22/agent-sandbox/internal/connect"
 	"github.com/haipham22/agent-sandbox/internal/enroll"
@@ -77,6 +78,15 @@ type Options struct {
 	// EnrollPort is the TLS enrollment port the token command exchanges the
 	// token on.
 	EnrollPort int
+
+	// MCPPort is the port of the MCP server the agent machine plugs in.
+	MCPPort int
+
+	// MCP ends every MCP session on revoke. Nil when the MCP server is off.
+	MCP interface{ RevokeAll() }
+
+	// Logger defaults to a no-op logger.
+	Logger *zap.SugaredLogger
 }
 
 // handler serves the static page and the fragment endpoints.
@@ -89,6 +99,9 @@ type handler struct {
 
 // Handler builds the UI handler.
 func Handler(opts Options) http.Handler {
+	if opts.Logger == nil {
+		opts.Logger = zap.NewNop().Sugar()
+	}
 	h := &handler{
 		opts:   opts,
 		tpl:    template.Must(template.ParseFS(templateFiles, "templates/*.tmpl")),
@@ -99,7 +112,7 @@ func Handler(opts Options) http.Handler {
 	// the server cert, so a UI-set IP survives container restarts.
 	initIP := opts.HostIP
 	if initIP == "" {
-		initIP = hostIPFromSANs(opts.Store)
+		initIP = opts.Store.HostIP()
 	}
 	h.ip.Store(&initIP)
 
@@ -221,8 +234,9 @@ type connRow struct {
 // register with Claude Code), the mcpServers JSON for file-configured
 // clients, and the agent prompt carrying the same token.
 type mcpView struct {
-	Cmd    string
-	Config string
+	Token  string // pasted into the session (connect tool)
+	Setup  string // one-time `claude mcp add --transport http …`
+	Config string // .mcp.json entry with the token in the Authorization header
 	Prompt string
 }
 
@@ -246,7 +260,7 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 	ip := h.hostIPValue()
 	info, err := h.opts.Store.Status(ip)
 	if err != nil {
-		log.Printf("sandboxd/ui: certificate status: %v", err)
+		h.opts.Logger.Errorw("read certificate status", "error", err)
 		fail(w, http.StatusInternalServerError, "cannot read the certificate store")
 		return
 	}
@@ -290,7 +304,7 @@ func (h *handler) connectCmd(w http.ResponseWriter, r *http.Request) {
 	}
 	ca, cert, key, err := h.opts.Store.ClientPEMs()
 	if err != nil {
-		log.Printf("sandboxd/ui: client pems: %v", err)
+		h.opts.Logger.Errorw("read client certificates", "error", err)
 		fail(w, http.StatusInternalServerError, "certificate store is not loaded")
 		return
 	}
@@ -308,7 +322,7 @@ func (h *handler) connectCmd(w http.ResponseWriter, r *http.Request) {
 		ClientKey:  key,
 	}.Render(format)
 	if err != nil {
-		log.Printf("sandboxd/ui: render %s: %v", format, err)
+		h.opts.Logger.Errorw("render connect command", "format", string(format), "error", err)
 		fail(w, http.StatusInternalServerError, "cannot render the command")
 		return
 	}
@@ -341,14 +355,14 @@ func (h *handler) connectToken(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := h.opts.Tokens.New(label)
 	if err != nil {
-		log.Printf("sandboxd/ui: mint token: %v", err)
+		h.opts.Logger.Errorw("mint one-time token", "error", err)
 		fail(w, http.StatusInternalServerError, "cannot mint an enrollment token")
 		return
 	}
-	log.Printf("sandboxd/ui: minted an enrollment token (single use)")
+	h.opts.Logger.Infow("minted a one-time token", "format", string(format), "label", label)
 	ca, _, _, err := h.opts.Store.ClientPEMs()
 	if err != nil {
-		log.Printf("sandboxd/ui: ca pem: %v", err)
+		h.opts.Logger.Errorw("read CA certificate", "error", err)
 		fail(w, http.StatusInternalServerError, "certificate store is not loaded")
 		return
 	}
@@ -362,28 +376,47 @@ func (h *handler) connectToken(w http.ResponseWriter, r *http.Request) {
 		Port:       h.opts.Port,
 		PortRange:  fmtRange(h.opts.PortMin, h.opts.PortMax),
 		EnrollPort: h.opts.EnrollPort,
+		MCPPort:    h.opts.MCPPort,
 		Token:      token,
 		Label:      label,
 		CACert:     ca,
 	}
 	prompt, err := params.TokenPrompt(format)
 	if err != nil {
-		log.Printf("sandboxd/ui: render %s prompt: %v", format, err)
+		h.opts.Logger.Errorw("render agent prompt", "format", string(format), "error", err)
 		fail(w, http.StatusInternalServerError, "cannot render the command")
 		return
 	}
 	if format == connect.FormatMCP {
-		h.render(w, http.StatusOK, "mcp", mcpView{
-			Cmd:    params.MCPCommand(),
+		view := mcpView{
+			Token:  token,
+			Setup:  params.MCPAddCommand(),
 			Config: params.MCPConfigJSON(),
 			Prompt: prompt,
-		})
+		}
+		// The npx launcher asks for JSON to print its banner.
+		if strings.Contains(r.Header.Get("Accept"), "application/json") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"token": view.Token, "setup": view.Setup, "mcpJson": view.Config,
+				"prompt": view.Prompt, "url": params.MCPURL(),
+			})
+			return
+		}
+		h.render(w, http.StatusOK, "mcp", view)
 		return
 	}
 	cmd, err := params.RenderToken(format)
 	if err != nil {
-		log.Printf("sandboxd/ui: render %s: %v", format, err)
+		h.opts.Logger.Errorw("render connect command", "format", string(format), "error", err)
 		fail(w, http.StatusInternalServerError, "cannot render the command")
+		return
+	}
+	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]string{"command": cmd, "prompt": prompt})
 		return
 	}
 	h.render(w, http.StatusOK, "token", tokenView{Cmd: cmd, Prompt: prompt})
@@ -425,7 +458,7 @@ func (h *handler) hostIP(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := parsed.String()
 	if err := h.opts.Store.Ensure(ip); err != nil {
-		log.Printf("sandboxd/ui: reissue server cert for %s: %v", ip, err)
+		h.opts.Logger.Errorw("reissue server certificate", "ip", ip, "error", err)
 		fail(w, http.StatusInternalServerError, "cannot reissue the server certificate")
 		return
 	}
@@ -453,8 +486,13 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 	if h.opts.Tokens != nil {
 		h.opts.Tokens.RevokeAll()
 	}
+	// MCP sessions hold no certificate, so rotating the CA does not end them:
+	// cut them explicitly.
+	if h.opts.MCP != nil {
+		h.opts.MCP.RevokeAll()
+	}
 	if err := h.opts.Store.Rotate(h.hostIPValue()); err != nil {
-		log.Printf("sandboxd/ui: rotate: %v", err)
+		h.opts.Logger.Errorw("rotate certificates", "error", err)
 		fail(w, http.StatusInternalServerError, "cannot rotate the certificates")
 		return
 	}
@@ -473,7 +511,7 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 func (h *handler) clean(w http.ResponseWriter, r *http.Request) {
 	res, err := h.docker.prune(r.Context())
 	if err != nil {
-		log.Printf("sandboxd/ui: prune: %v", err)
+		h.opts.Logger.Errorw("prune sandbox", "error", err)
 		fail(w, http.StatusBadGateway,
 			"the inner Docker daemon refused the cleanup — is it running?")
 		return
@@ -545,7 +583,7 @@ func (h *handler) statusViewFor() statusView {
 		view.CoversHostIP = info.CoversHostIP
 		view.IPMismatch = !info.CoversHostIP && ip != ""
 	} else {
-		log.Printf("sandboxd/ui: certificate status: %v", err)
+		h.opts.Logger.Errorw("read certificate status", "error", err)
 	}
 	st := h.docker.status(context.Background())
 	view.DockerdUp = st.Up
@@ -577,27 +615,6 @@ func suggestHostIP(ctx context.Context) string {
 	}
 	for _, a := range addrs {
 		ip := net.ParseIP(a)
-		if ip == nil || ip.IsLoopback() {
-			continue
-		}
-		return ip.String()
-	}
-	return ""
-}
-
-// hostIPFromSANs recovers the configured LAN IP from the server certificate's
-// SANs: the host IP is issued ahead of the localhost entries, so the first
-// non-loopback IP SAN is the one the owner (or the env) set.
-func hostIPFromSANs(store *pki.Store) string {
-	if store == nil {
-		return ""
-	}
-	info, err := store.Status("")
-	if err != nil {
-		return ""
-	}
-	for _, s := range info.ServerSANs {
-		ip := net.ParseIP(s)
 		if ip == nil || ip.IsLoopback() {
 			continue
 		}

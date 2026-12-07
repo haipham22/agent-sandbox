@@ -6,7 +6,8 @@
 # --- build stage ---
 FROM golang:1.26-alpine AS build
 WORKDIR /src
-COPY go.mod ./
+COPY go.mod go.sum ./
+RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
@@ -24,6 +25,6 @@ COPY --from=build /out/sandboxd /usr/local/bin/sandboxd
 # on one volume, separated by these paths.
 VOLUME ["/var/lib/docker", "/var/lib/agent-sandbox"]
 
-EXPOSE 2376 2377 8080
+EXPOSE 2376 2377 2378 8080
 
 ENTRYPOINT ["/sbin/tini", "--", "sandboxd"]

@@ -20,7 +20,7 @@ type Config struct {
 
 // DefaultConfig matches deployment/.env.example defaults.
 func DefaultConfig() Config {
-	return Config{PortMin: 39300, PortMax: 39399, MaxBody: 1 << 20}
+	return Config{PortMin: 29300, PortMax: 29399, MaxBody: 1 << 20}
 }
 
 // Decision is the outcome of one Check call.

@@ -19,18 +19,20 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/haipham22/govern/graceful"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/haipham22/agent-sandbox/internal/connect"
 	"github.com/haipham22/agent-sandbox/internal/enroll"
+	"github.com/haipham22/agent-sandbox/internal/mcpserver"
 	"github.com/haipham22/agent-sandbox/internal/pki"
 	"github.com/haipham22/agent-sandbox/internal/policy"
 	"github.com/haipham22/agent-sandbox/internal/proxy"
@@ -54,9 +56,13 @@ Usage:
 
 Every flag has an environment variable of the same name
 (SANDBOX_NAME, SANDBOX_HOST_IP, SANDBOX_PORT_RANGE, SANDBOX_API_PORT,
-SANDBOX_ENROLL_PORT, SANDBOX_UI_PORT, SANDBOX_DATA_DIR, SANDBOX_DOCKER_ROOT,
-SANDBOX_INNER_SOCKET, SANDBOX_DOCKERD_BIN); see deployment/.env.example.
+SANDBOX_ENROLL_PORT, SANDBOX_MCP_PORT, SANDBOX_UI_PORT, SANDBOX_DATA_DIR,
+SANDBOX_DOCKER_ROOT, SANDBOX_INNER_SOCKET, SANDBOX_DOCKERD_BIN,
+SANDBOX_LOG_LEVEL); see deployment/.env.example.
 `
+
+// version is set at link time (-ldflags "-X main.version=...").
+var version = "dev"
 
 func main() {
 	cmd := "serve"
@@ -89,7 +95,9 @@ type config struct {
 	portMax     int
 	apiPort     int
 	enrollPort  int
+	mcpPort     int
 	uiPort      int
+	logLevel    string
 	dataDir     string
 	dockerRoot  string
 	innerSocket string
@@ -106,6 +114,7 @@ func loadConfig() (config, error) {
 		dockerRoot:  envStr("SANDBOX_DOCKER_ROOT", "/var/lib/docker"),
 		innerSocket: envStr("SANDBOX_INNER_SOCKET", "/run/inner/docker.sock"),
 		dockerdBin:  envStr("SANDBOX_DOCKERD_BIN", "dockerd"),
+		logLevel:    envStr("SANDBOX_LOG_LEVEL", "info"),
 	}
 	var err error
 	if c.apiPort, err = envInt("SANDBOX_API_PORT", 2376); err != nil {
@@ -117,7 +126,10 @@ func loadConfig() (config, error) {
 	if c.enrollPort, err = envInt("SANDBOX_ENROLL_PORT", 2377); err != nil {
 		return c, err
 	}
-	if c.portMin, c.portMax, err = parsePortRange(envStr("SANDBOX_PORT_RANGE", "39300-39399")); err != nil {
+	if c.mcpPort, err = envInt("SANDBOX_MCP_PORT", 2378); err != nil {
+		return c, err
+	}
+	if c.portMin, c.portMax, err = parsePortRange(envStr("SANDBOX_PORT_RANGE", "29300-29399")); err != nil {
 		return c, err
 	}
 	if c.name == "" {
@@ -145,11 +157,11 @@ func envInt(key string, def int) (int, error) {
 	return n, nil
 }
 
-// parsePortRange parses "39300-39399".
+// parsePortRange parses "29300-29399".
 func parsePortRange(s string) (int, int, error) {
 	loStr, hiStr, ok := strings.Cut(s, "-")
 	if !ok {
-		return 0, 0, fmt.Errorf("%s=%q is not a range like 39300-39399", "SANDBOX_PORT_RANGE", s)
+		return 0, 0, fmt.Errorf("%s=%q is not a range like 29300-29399", "SANDBOX_PORT_RANGE", s)
 	}
 	lo, err := strconv.Atoi(strings.TrimSpace(loStr))
 	if err != nil {
@@ -167,24 +179,34 @@ func parsePortRange(s string) (int, int, error) {
 
 // --- serve ---
 
+// shutdownTimeout bounds a graceful stop (open MCP/API requests, dockerd).
+const shutdownTimeout = 20 * time.Second
+
 func serve() {
 	cfg, err := loadConfig()
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
-	log.Printf("sandboxd: starting sandbox %q (api :%d, ui :%d, data %s, dockerd %s via %s)",
-		cfg.name, cfg.apiPort, cfg.uiPort, cfg.dataDir, cfg.dockerdBin, cfg.innerSocket)
+	logger := newLogger(cfg.logLevel)
+	defer func() { _ = logger.Sync() }()
+	logger.Infow("starting sandbox", "name", cfg.name, "api", cfg.apiPort, "enroll", cfg.enrollPort,
+		"mcp", cfg.mcpPort, "ui", cfg.uiPort, "data", cfg.dataDir)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	// The manager owns every long-running piece: SIGINT/SIGTERM or the first
+	// failure cancels its context, each piece stops on ctx.Done(), and the
+	// process exits 0 on a signal, 1 on a failure (the container restart
+	// policy brings the sandbox back).
+	m := graceful.NewManager(context.Background(), graceful.WithLogger(logger))
+	ctx := m.Context()
 
 	store := pki.NewStore(cfg.dataDir)
 	if err := store.Ensure(cfg.hostIP); err != nil {
-		log.Fatalf("sandboxd: certificates: %v", err)
+		logger.Fatalw("certificates", "error", err)
 	}
 
-	// The inner dockerd. Its stdout/stderr pass straight through so `docker
-	// logs` on the sandbox container shows what the daemon is doing.
+	// The inner dockerd; its stdout/stderr pass straight through so `docker
+	// logs` on the sandbox container shows what the daemon is doing. It gets a
+	// SIGTERM when ctx is canceled.
 	sup, err := supervisor.Start(ctx, supervisor.Options{
 		DockerdBin:  cfg.dockerdBin,
 		InnerSocket: cfg.innerSocket,
@@ -193,78 +215,86 @@ func serve() {
 		Stderr:      os.Stderr,
 	})
 	if err != nil {
-		log.Fatalf("sandboxd: dockerd: %v", err)
+		logger.Fatalw("start dockerd", "error", err)
 	}
-	log.Printf("sandboxd: dockerd ready on %s", sup.Socket())
+	logger.Infow("dockerd ready", "socket", sup.Socket())
+	m.Go(func(ctx context.Context) error {
+		err := sup.Wait()
+		if ctx.Err() != nil {
+			return nil // we asked it to stop
+		}
+		return fmt.Errorf("dockerd exited unexpectedly: %w", err)
+	})
 
 	// Hot cert reload: `sandboxd rotate` (often run inside the same container)
-	// rewrites the pem files; pick the new set up within 5 seconds without
-	// dropping the API listener.
-	go func() {
+	// rewrites the pem files; pick the new set up within 5 seconds.
+	m.Go(func(ctx context.Context) error {
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				return
+				return nil
 			case <-tick.C:
 				changed, err := store.ReloadIfChanged()
 				if err != nil {
-					log.Printf("sandboxd: certificate reload failed: %v", err)
+					logger.Warnw("certificate reload failed", "error", err)
 					continue
 				}
 				if changed {
-					log.Printf("sandboxd: certificates reloaded (rotated by another process)")
+					logger.Infow("certificates reloaded (rotated by another process)")
 				}
 			}
 		}
-	}()
+	})
 
-	// mTLS policy proxy.
+	// mTLS policy proxy — the only way into the inner daemon, for the docker
+	// CLI over the network and for the MCP server in-process.
 	px := proxy.New(proxy.Options{
 		InnerSocket: cfg.innerSocket,
 		Policy:      policy.Config{PortMin: cfg.portMin, PortMax: cfg.portMax},
 		LogOutput:   os.Stdout,
 	})
-	api := &http.Server{Handler: px}
-	apiLn, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.apiPort))
-	if err != nil {
-		log.Fatalf("sandboxd: listen :%d: %v", cfg.apiPort, err)
-	}
-	apiLn = tls.NewListener(apiLn, store.TLSConfig())
-	go func() {
-		log.Printf("sandboxd: policy proxy listening on :%d (mTLS)", cfg.apiPort)
-		if err := api.Serve(apiLn); !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("sandboxd: policy proxy: %v", err)
-		}
-	}()
+	serveHTTP(m, logger, "policy proxy (mTLS)", cfg.apiPort, store.TLSConfig(), px)
 
-	// Enrollment listener: TLS with the same server certificate chain, no
-	// client certificate required — the one-time bearer token authenticates.
-	// It serves exactly POST /enroll and never touches the inner socket.
+	// One-time tokens, shared by the enrollment listener (docker context
+	// path) and the MCP server (session unlock).
 	tokens := enroll.NewTokenStore(enroll.DefaultTokenTTL)
-	enrollSrv := &http.Server{Handler: enroll.Handler(enroll.Options{
-		Store:  store,
-		Tokens: tokens,
-	})}
-	enrollLn, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.enrollPort))
-	if err != nil {
-		log.Fatalf("sandboxd: listen :%d: %v", cfg.enrollPort, err)
-	}
-	enrollLn = tls.NewListener(enrollLn, store.EnrollTLSConfig())
-	go func() {
-		log.Printf("sandboxd: enrollment listener on :%d (TLS, one-time tokens)", cfg.enrollPort)
-		if err := enrollSrv.Serve(enrollLn); !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("sandboxd: enrollment listener: %v", err)
-		}
-	}()
+
+	// Enrollment: TLS with the same server chain, no client certificate —
+	// the bearer token authenticates. Serves exactly POST /enroll.
+	serveHTTP(m, logger, "enrollment (TLS)", cfg.enrollPort, store.EnrollTLSConfig(),
+		enroll.Handler(enroll.Options{Store: store, Tokens: tokens, Logger: logger}))
+
+	// MCP over plain HTTP on the LAN (owner's choice: the agent machine
+	// installs nothing). Sessions unlock with a one-time token; every tool
+	// call is replayed through the policy proxy above.
+	mcp := mcpserver.New(mcpserver.Options{
+		Name:    cfg.name,
+		Version: version,
+		Tokens:  tokens,
+		Docker:  px,
+		HostIP: func() string {
+			if ip := store.HostIP(); ip != "" {
+				return ip
+			}
+			return "127.0.0.1"
+		},
+		PortMin: cfg.portMin,
+		PortMax: cfg.portMax,
+		Logger:  logger,
+	})
+	mcpMux := http.NewServeMux()
+	mcpMux.Handle("/mcp", mcp)
+	serveHTTP(m, logger, "MCP (HTTP)", cfg.mcpPort, nil, mcpMux)
 
 	// Owner UI, plain HTTP; the container publishes it on 127.0.0.1 only.
-	uiSrv := &http.Server{Handler: ui.Handler(ui.Options{
+	serveHTTP(m, logger, "web UI", cfg.uiPort, nil, ui.Handler(ui.Options{
 		Name:              cfg.name,
 		HostIP:            cfg.hostIP,
 		Port:              cfg.apiPort,
 		EnrollPort:        cfg.enrollPort,
+		MCPPort:           cfg.mcpPort,
 		PortMin:           cfg.portMin,
 		PortMax:           cfg.portMax,
 		Store:             store,
@@ -272,27 +302,68 @@ func serve() {
 		DenyLog:           px.DenyLog,
 		RecentConnections: px.RecentConnections,
 		Tokens:            tokens,
-	})}
-	uiLn, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.uiPort))
-	if err != nil {
-		log.Fatalf("sandboxd: listen :%d: %v", cfg.uiPort, err)
-	}
-	go func() {
-		log.Printf("sandboxd: web UI listening on :%d", cfg.uiPort)
-		if err := uiSrv.Serve(uiLn); !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("sandboxd: web UI: %v", err)
-		}
-	}()
+		MCP:               mcp,
+		Logger:            logger,
+	}))
 
-	// When dockerd dies we die with it (non-zero), so the container restart
-	// policy brings the sandbox back. When we are signalled, dockerd gets a
-	// SIGTERM and we exit 0.
-	supErr := sup.Wait()
-	if ctx.Err() != nil {
-		log.Printf("sandboxd: signal received, dockerd stopped (%v) — bye", supErr)
-		os.Exit(0)
+	graceful.ExitOnSignal(m, shutdownTimeout)
+}
+
+// serveHTTP runs one listener under the manager: it serves until the
+// manager's context ends, then shuts the server down within shutdownTimeout.
+// A listener that cannot bind or dies is a failure that stops the sandbox.
+func serveHTTP(m *graceful.Manager, logger *zap.SugaredLogger, name string, port int, tlsCfg *tls.Config, h http.Handler) {
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		logger.Fatalw("listen", "listener", name, "port", port, "error", err)
 	}
-	log.Fatalf("sandboxd: dockerd exited unexpectedly: %v", supErr)
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 30 * time.Second}
+	logger.Infow("listening", "listener", name, "port", port)
+	m.Go(func(ctx context.Context) error {
+		errCh := make(chan error, 1)
+		go func() { errCh <- srv.Serve(ln) }()
+		select {
+		case err := <-errCh:
+			return fmt.Errorf("%s: %w", name, err)
+		case <-ctx.Done():
+			sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+			return nil
+		}
+	})
+}
+
+// newLogger is the one logger of serve: zap underneath, JSON lines on stdout
+// in log/slog's shape — "time" (RFC3339Nano), "level" (DEBUG/INFO/WARN/
+// ERROR), "msg", then the key/value pairs — so the output reads like any slog
+// service. An unknown level falls back to info.
+func newLogger(level string) *zap.SugaredLogger {
+	lvl := zapcore.InfoLevel
+	_ = lvl.UnmarshalText([]byte(level))
+	enc := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
+		TimeKey:        "time",
+		LevelKey:       "level",
+		MessageKey:     "msg",
+		StacktraceKey:  "stacktrace",
+		NameKey:        zapcore.OmitKey,
+		CallerKey:      zapcore.OmitKey,
+		FunctionKey:    zapcore.OmitKey,
+		LineEnding:     zapcore.DefaultLineEnding,
+		EncodeTime:     zapcore.RFC3339NanoTimeEncoder,
+		EncodeLevel:    zapcore.CapitalLevelEncoder,
+		EncodeDuration: zapcore.StringDurationEncoder,
+	})
+	return zap.New(zapcore.NewCore(enc, zapcore.Lock(os.Stdout), lvl)).Sugar()
+}
+
+// fatalf reports a CLI error on stderr and exits 1.
+func fatalf(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "sandboxd: "+format+"\n", a...)
+	os.Exit(1)
 }
 
 // --- connect ---
@@ -300,7 +371,7 @@ func serve() {
 func connectCmd() {
 	cfg, err := loadConfig()
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	fs := flag.NewFlagSet("connect", flag.ExitOnError)
 	format := fs.String("format", string(connect.FormatShell), "output format: shell, powershell, agent or all")
@@ -311,7 +382,7 @@ func connectCmd() {
 
 	f, err := connect.ParseFormat(*format)
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	host := *hostIP
 	if host == "" {
@@ -323,11 +394,11 @@ func connectCmd() {
 
 	store := pki.NewStore(cfg.dataDir)
 	if err := store.Load(); err != nil {
-		log.Fatalf("sandboxd: no certificates to hand out (run `sandboxd serve` first): %v", err)
+		fatalf("no certificates to hand out (run `sandboxd serve` first): %v", err)
 	}
 	ca, cert, key, err := store.ClientPEMs()
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	out, err := connect.Params{
 		Name:       cfg.name,
@@ -339,7 +410,7 @@ func connectCmd() {
 		ClientKey:  key,
 	}.Render(f)
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	fmt.Println(out)
 }
@@ -349,7 +420,7 @@ func connectCmd() {
 func rotateCmd() {
 	cfg, err := loadConfig()
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	fs := flag.NewFlagSet("rotate", flag.ExitOnError)
 	hostIP := fs.String("host-ip", "", "LAN IP for the new server cert (overrides SANDBOX_HOST_IP)")
@@ -363,11 +434,11 @@ func rotateCmd() {
 
 	store := pki.NewStore(cfg.dataDir)
 	if err := store.Rotate(host); err != nil {
-		log.Fatalf("sandboxd: rotate failed: %v", err)
+		fatalf("rotate failed: %v", err)
 	}
 	info, err := store.Status(host)
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	fmt.Printf("sandboxd: rotated the certificate set in %s\n", cfg.dataDir)
 	fmt.Printf("  new CA:      sha256 %s\n", info.CAFingerprint)
@@ -382,7 +453,7 @@ func rotateCmd() {
 func statusCmd() {
 	cfg, err := loadConfig()
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	host := flagHostIP(os.Args[2:])
 	if host == "" {
@@ -393,9 +464,9 @@ func statusCmd() {
 	if err != nil {
 		var missing *pki.MissingFilesError
 		if errors.As(err, &missing) {
-			log.Fatalf("sandboxd: no certificate set in %s yet (%v) — run `sandboxd serve` once", cfg.dataDir, err)
+			fatalf("no certificate set in %s yet (%v) — run `sandboxd serve` once", cfg.dataDir, err)
 		}
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	out, err := json.MarshalIndent(map[string]any{
 		"name":       cfg.name,
@@ -416,7 +487,7 @@ func statusCmd() {
 		},
 	}, "", "  ")
 	if err != nil {
-		log.Fatalf("sandboxd: %v", err)
+		fatalf("%v", err)
 	}
 	fmt.Println(string(out))
 	if !info.CoversHostIP {

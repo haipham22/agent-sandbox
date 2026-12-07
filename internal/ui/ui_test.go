@@ -101,7 +101,13 @@ type fixture struct {
 	store   *pki.Store
 	tokens  *enroll.Store
 	rec     *recorder
+	mcp     *fakeMCP
 }
+
+// fakeMCP counts RevokeAll calls from the revoke handler.
+type fakeMCP struct{ revoked int }
+
+func (m *fakeMCP) RevokeAll() { m.revoked++ }
 
 func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 	t.Helper()
@@ -110,6 +116,7 @@ func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 		t.Fatalf("pki Ensure: %v", err)
 	}
 	tokens := enroll.NewTokenStore(0)
+	mcp := &fakeMCP{}
 	denyLog := func() []proxy.DenyEntry {
 		return []proxy.DenyEntry{
 			{Method: "POST", Path: "/containers/create", Reason: "agent-sandbox: privileged is not allowed", Image: "nginx"},
@@ -121,14 +128,16 @@ func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 		HostIP:      "127.0.0.1",
 		Port:        2376,
 		EnrollPort:  2377,
-		PortMin:     39300,
-		PortMax:     39399,
+		PortMin:     29300,
+		PortMax:     29399,
 		Store:       store,
 		InnerSocket: sock,
 		DenyLog:     denyLog,
 		Tokens:      tokens,
+		MCPPort:     2378,
+		MCP:         mcp,
 	})
-	return &fixture{handler: h, store: store, tokens: tokens, rec: rec}
+	return &fixture{handler: h, store: store, tokens: tokens, rec: rec, mcp: mcp}
 }
 
 // get issues a GET against the handler and returns the recorder.
@@ -218,7 +227,7 @@ func TestStatusMismatchHintWhenCertLacksIP(t *testing.T) {
 	store := f.store
 	h := Handler(Options{
 		Name: "sandbox", HostIP: "10.9.9.9", Port: 2376,
-		PortMin: 39300, PortMax: 39399,
+		PortMin: 29300, PortMax: 29399,
 		Store: store, InnerSocket: sock,
 	})
 	w := httptest.NewRecorder()
@@ -468,7 +477,7 @@ func TestConnectionsFragment(t *testing.T) {
 	now := time.Now().UTC()
 	h := Handler(Options{
 		Name: "sandbox", HostIP: "127.0.0.1", Port: 2376,
-		PortMin: 39300, PortMax: 39399,
+		PortMin: 29300, PortMax: 29399,
 		Store: store, InnerSocket: sock,
 		RecentConnections: func() []proxy.Connection {
 			return []proxy.Connection{
@@ -632,64 +641,72 @@ func TestConnectTokenLabel(t *testing.T) {
 func TestConnectMCPFragment(t *testing.T) {
 	sock, rec := fakeDockerd(t)
 	f := newFixture(t, sock, rec)
-	ca, clientCert := f.clientPEMs(t)
+	_, clientCert := f.clientPEMs(t)
 
-	w := f.post(t, "/api/connect/token?format=mcp", "")
+	w := f.post(t, "/api/connect/token?format=mcp&label=web", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("mcp connect: status %d: %s", w.Code, w.Body.String())
 	}
-	// The fragment is HTML-escaped; unescape before asserting content.
 	body := html.UnescapeString(w.Body.String())
 	for _, want := range []string{
-		`id="mcp-cmd"`,
-		`id="mcp-json"`,
-		"uvx",
-		`"args": ["mcp-server-docker"]`,
-		`"DOCKER_HOST": "tcp://127.0.0.1:2376"`,
-		`"DOCKER_TLS_VERIFY": "1"`,
-		`"DOCKER_CERT_PATH": "${HOME}/.agent-sandbox/sandbox"`,
-		`claude mcp add sandbox -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_TLS_VERIFY=1 -e DOCKER_CERT_PATH="${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}" -- uvx mcp-server-docker`,
-		"Authorization: Bearer ",
-		b64prefix(ca), // bootstrap embeds the CA like the shell flow
+		`id="mcp-token"`,
+		"claude mcp add --transport http sandbox http://127.0.0.1:2378/mcp",
+		`"type": "http"`,
+		`"url": "http://127.0.0.1:2378/mcp"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("mcp fragment missing %q", want)
 		}
 	}
-	// ONE command does everything, in order: fetch certs, drop a stale
-	// registration, register — and it never needs the docker CLI.
-	cmd := mcpCmd(t, body)
-	order := []string{"| tar -xz -C", "claude mcp remove sandbox", "claude mcp add sandbox", "registered for this project"}
-	last := -1
-	for _, step := range order {
-		i := strings.Index(cmd, step)
-		if i <= last {
-			t.Fatalf("mcp command: %q missing or out of order in:\n%s", step, cmd)
-		}
-		last = i
-	}
-	if strings.Contains(cmd, "docker context") {
-		t.Error("the MCP command must not depend on the docker CLI")
-	}
-	// The agent prompt embeds that exact command — same token, no second mint.
-	prompt := fragPrompt(t, body)
-	if !strings.Contains(prompt, cmd) {
-		t.Error("mcp prompt must embed the exact command")
-	}
-	if n := len(tokenRe.FindAllString(body, -1)); n != 2 {
-		t.Errorf("want the one token twice (command + prompt), found %d", n)
-	}
-	// The MCP JSON step must not carry private material.
+	// Nothing private travels in the MCP fragment.
 	if strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, b64prefix(clientCert)) {
 		t.Error("mcp fragment leaks client material")
 	}
-	// The token in the command is a live, single-use token.
-	tok := tokenRe.FindStringSubmatch(cmd)
-	if tok == nil {
-		t.Fatal("no token in the mcp command")
+	tok := mcpToken(t, body)
+	if len(tok) != 64 {
+		t.Fatalf("token %q: want 64 hex characters", tok)
 	}
-	if _, ok := f.tokens.Consume(tok[1]); !ok {
-		t.Error("the mcp command token must be a live token")
+	// One token, shown in three places: the token block, the .mcp.json header
+	// and the agent prompt — never a second mint.
+	if n := strings.Count(body, tok); n != 3 {
+		t.Errorf("want the one token 3 times (token, header, prompt), found %d", n)
+	}
+	if prompt := fragPrompt(t, body); !strings.Contains(prompt, `"connect" tool`) {
+		t.Errorf("mcp prompt must name the connect tool:\n%s", prompt)
+	}
+	if label, ok := f.tokens.Consume(tok); !ok || label != "web" {
+		t.Errorf("token must be live and carry the label (got %q, %v)", label, ok)
+	}
+}
+
+// TestConnectMCPJSONForLauncher: the npx launcher asks for JSON.
+func TestConnectMCPJSONForLauncher(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	req := httptest.NewRequest(http.MethodPost, "/api/connect/token?format=mcp", nil)
+	req.Header.Set("Accept", "application/json")
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	var got map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("status %d, body %s (%v)", w.Code, w.Body.String(), err)
+	}
+	if got["url"] != "http://127.0.0.1:2378/mcp" || len(got["token"]) != 64 ||
+		!strings.HasPrefix(got["setup"], "claude mcp add --transport http") || !strings.Contains(got["prompt"], got["token"]) {
+		t.Errorf("launcher JSON = %+v", got)
+	}
+}
+
+// TestRevokeCutsMCPSessions: MCP sessions hold no certificate, so revoke must
+// end them explicitly.
+func TestRevokeCutsMCPSessions(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	if w := f.post(t, "/api/revoke", ""); w.Code != http.StatusOK {
+		t.Fatalf("revoke: status %d", w.Code)
+	}
+	if f.mcp.revoked != 1 {
+		t.Errorf("revoke must end every MCP session (RevokeAll calls = %d)", f.mcp.revoked)
 	}
 }
 
@@ -753,13 +770,13 @@ func TestConnectTokenPromptSharesToken(t *testing.T) {
 	}
 }
 
-// mcpCmd extracts the single setup command from an unescaped mcp fragment.
-func mcpCmd(t *testing.T, body string) string {
+// mcpToken extracts the token block from an unescaped mcp fragment.
+func mcpToken(t *testing.T, body string) string {
 	t.Helper()
-	start := strings.Index(body, `id="mcp-cmd"`)
+	start := strings.Index(body, `id="mcp-token"`)
 	end := strings.Index(body, `</pre>`)
 	if start < 0 || end < 0 || end < start {
-		t.Fatalf("cannot locate the mcp command block in:\n%s", body)
+		t.Fatalf("cannot locate the mcp token block in:\n%s", body)
 	}
 	seg := body[start:end]
 	if i := strings.Index(seg, ">"); i >= 0 {

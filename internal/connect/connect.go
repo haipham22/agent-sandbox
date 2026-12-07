@@ -40,8 +40,9 @@ type Params struct {
 	Name       string // docker context name, e.g. "sandbox"
 	Host       string // IP the agent connects to
 	Port       int    // the mTLS policy proxy port
-	PortRange  string // allowed publish range, e.g. "39300-39399"
+	PortRange  string // allowed publish range, e.g. "29300-29399"
 	EnrollPort int    // the TLS enrollment port the token is exchanged on
+	MCPPort    int    // the MCP server port (Streamable HTTP)
 	Token      string // one-time enrollment token (token flow only)
 	Label      string // optional project tag; shown in the echo line of the command
 	CACert     []byte // pem (public material, safe to embed)
@@ -216,7 +217,7 @@ func (p Params) TokenPowerShell() string {
 // %[3]d API port, %[4]s port range, %[5]s warning, %[6]s embedded commands.
 const (
 	promptHead = `# Docker sandbox for AI agents
-# You have been handed an isolated Docker daemon ("%[1]s") reachable at %[2]s:%[3]d over mTLS.
+# You have been handed an isolated Docker daemon ("%[1]s") running on the host %[2]s.
 #
 # How to use it:
 `
@@ -251,15 +252,13 @@ const (
 #    (or $env:DOCKER_CONTEXT = "%[1]s" once per session).
 `
 
-	setupMCP = `# 1. Run the command at the bottom in bash or zsh (macOS/Linux), NOW: the enrollment token
-#    in it is one-time and expires in 5 minutes. It writes the CA certificate to
-#    ~/.agent-sandbox/%[1]s (or $AGENT_SANDBOX_DIR if exported — on a shared machine, export
-#    AGENT_SANDBOX_DIR first so your keys land in your own directory), fetches a short-lived
-#    (~24h) client certificate and key with the token, and registers the mcp-server-docker
-#    MCP server "%[1]s" for this project in Claude Code (needs claude and uvx). The next
-#    session needs a fresh command (the certs expire).
-# 2. Reload your MCP servers (restart the session or use /mcp), then use the "%[1]s" MCP
-#    server's Docker tools for everything Docker.
+	setupMCP = `# 1. Call the "connect" tool of the "%[1]s" MCP server with the token at the bottom, NOW: it is
+#    one-time and expires in 5 minutes. The session it unlocks ends with this agent session;
+#    the next session needs a fresh token. If there is no "%[1]s" MCP server yet, the user
+#    registers it once on this machine — nothing else is installed or written:
+#      claude mcp add --transport http %[1]s %[7]s
+# 2. Use the "%[1]s" MCP server's tools for everything Docker (run_container, exec,
+#    container_logs, build_image, copy_to_container, docker_api, ...).
 `
 )
 
@@ -275,12 +274,12 @@ func (p Params) TokenPrompt(f Format) (string, error) {
 	case FormatPowerShell:
 		setup, body = setupPowerShell, p.TokenPowerShell()
 	case FormatMCP:
-		setup, body = setupMCP, p.MCPCommand()
+		setup, body = setupMCP, p.Token
 	default:
 		return "", fmt.Errorf("unknown format %q", f)
 	}
 	return fmt.Sprintf(promptHead+setup+promptRules,
-		p.Name, p.Host, p.Port, p.PortRange, warning, body), nil
+		p.Name, p.Host, p.Port, p.PortRange, warning, body, p.MCPURL()), nil
 }
 
 // TokenAgent is the shell-flavoured TokenPrompt, kept for the "agent" format.
@@ -289,41 +288,21 @@ func (p Params) TokenAgent() string {
 	return s
 }
 
-// MCPAddCommand registers mcp-server-docker with Claude Code for the current
-// project (claude mcp add defaults to the local, per-project scope). It runs
-// in the consumer's shell, so DOCKER_CERT_PATH expands AGENT_SANDBOX_DIR into
-// an absolute path before Claude Code stores it.
-func (p Params) MCPAddCommand() string {
-	return fmt.Sprintf(
-		`claude mcp add %[1]s -e DOCKER_HOST=tcp://%[2]s:%[3]d -e DOCKER_TLS_VERIFY=1 -e DOCKER_CERT_PATH="%[4]s" -- uvx mcp-server-docker`,
-		p.Name, p.Host, p.Port, shellDir(p.Name))
+// MCPURL is the Streamable HTTP endpoint the agent machine plugs in.
+func (p Params) MCPURL() string {
+	return fmt.Sprintf("http://%s:%d/mcp", p.Host, p.MCPPort)
 }
 
-// MCPCommand is the whole MCP setup as ONE command: write the CA, trade the
-// one-time token for a short-lived cert/key, then (re)register
-// mcp-server-docker for the current project in Claude Code. It does not need
-// the docker CLI on the agent machine. "claude mcp remove" first keeps a
-// re-run idempotent — the next session pastes a fresh command under the same
-// server name.
-func (p Params) MCPCommand() string {
-	d := shellDir(p.Name)
-	return fmt.Sprintf(
-		`%[5]s
-mkdir -p %[4]s \
-  && printf %%s '%[6]s' | base64 -d > %[4]s/ca.pem \
-  && curl -fsS -X POST --cacert %[4]s/ca.pem -H "Authorization: Bearer %[7]s" https://%[2]s:%[8]d/enroll | tar -xz -C %[4]s \
-  && (claude mcp remove %[1]s >/dev/null 2>&1 || true) \
-  && %[9]s \
-  && echo "agent-sandbox: MCP server '%[1]s'%[10]s registered for this project — reload MCP servers (/mcp or restart Claude Code) to use it" \
-  || echo "agent-sandbox: FAILED to set up MCP server '%[1]s' — is the sandbox reachable at %[2]s:%[8]d, is the token still valid (one-time, 5 minutes), and are claude and uvx installed? Ask for a fresh command."`,
-		p.Name, p.Host, p.Port, d, p.TokenExpiryNote(),
-		b64(p.CACert), p.Token, p.EnrollPort, p.MCPAddCommand(), p.labelSuffix())
+// MCPAddCommand registers the sandbox's MCP server with Claude Code once. It
+// carries no secret: a token unlocks each session later.
+func (p Params) MCPAddCommand() string {
+	return fmt.Sprintf("claude mcp add --transport http %s %s", p.Name, p.MCPURL())
 }
 
 // RenderToken produces the token-flow command text for one format. It needs
 // Token, EnrollPort and CACert; it never embeds ClientCert/ClientKey.
-// FormatMCP is not a command: the UI renders it as two steps (the bootstrap
-// command below plus MCPConfigJSON).
+// FormatMCP is not a command: the UI renders the token plus the one-time MCP
+// registration (MCPAddCommand / MCPConfigJSON).
 func (p Params) RenderToken(f Format) (string, error) {
 	switch f {
 	case FormatShell:
@@ -338,25 +317,17 @@ func (p Params) RenderToken(f Format) (string, error) {
 	return "", fmt.Errorf("unknown format %q", f)
 }
 
-// MCPConfigJSON renders the ready-to-paste mcpServers block for MCP clients
-// configured by file (Claude Desktop and others) running mcp-server-docker
-// against the sandbox. The cert path is the DEFAULT directory written as
-// ${HOME}/…: Claude Code's .mcp.json expands ${VAR}, but a bare $HOME is never
-// expanded and other clients may expand nothing, so the UI tells consumers to
-// use an absolute path there (and the same directory if they exported
-// AGENT_SANDBOX_DIR).
+// MCPConfigJSON is the .mcp.json entry for the header path: the token sits in
+// the Authorization header and unlocks the session at initialize. Being
+// one-time, it is replaced with a fresh one for every new session.
 func (p Params) MCPConfigJSON() string {
 	return fmt.Sprintf(`{
   "mcpServers": {
-    "docker": {
-      "command": "uvx",
-      "args": ["mcp-server-docker"],
-      "env": {
-        "DOCKER_HOST": "tcp://%[1]s:%[2]d",
-        "DOCKER_TLS_VERIFY": "1",
-        "DOCKER_CERT_PATH": "${HOME}/.agent-sandbox/%[3]s"
-      }
+    "%[1]s": {
+      "type": "http",
+      "url": "%[2]s",
+      "headers": { "Authorization": "Bearer %[3]s" }
     }
   }
-}`, p.Host, p.Port, p.Name)
+}`, p.Name, p.MCPURL(), p.Token)
 }

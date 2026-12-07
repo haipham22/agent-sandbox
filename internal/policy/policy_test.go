@@ -166,21 +166,21 @@ func TestCheckDeny(t *testing.T) {
 			body: mkCreate(t, "nginx", map[string]any{"PortBindings": map[string]any{
 				"80/tcp": []any{map[string]string{"HostPort": "8081"}},
 			}}, nil),
-			reason: "39300-39399",
+			reason: "29300-29399",
 		},
 		{
 			name: "create port range straddling limit", method: "POST", path: "/containers/create",
 			body: mkCreate(t, "nginx", map[string]any{"PortBindings": map[string]any{
-				"80/tcp": []any{map[string]string{"HostPort": "39395-39405"}},
+				"80/tcp": []any{map[string]string{"HostPort": "29395-39405"}},
 			}}, nil),
-			reason: "39300-39399",
+			reason: "29300-29399",
 		},
 		{
 			name: "create port unspecified", method: "POST", path: "/containers/create",
 			body: mkCreate(t, "nginx", map[string]any{"PortBindings": map[string]any{
 				"80/tcp": []any{map[string]any{}},
 			}}, nil),
-			reason: "39300-39399",
+			reason: "29300-29399",
 		},
 		// POST /containers/{id}/update — "tương tự" row
 		{
@@ -286,7 +286,7 @@ func TestCheckAllow(t *testing.T) {
 		{
 			name: "create plain", method: "POST", path: "/containers/create",
 			body: mkCreate(t, "nginx", map[string]any{
-				"PortBindings": map[string]any{"80/tcp": []any{map[string]string{"HostPort": "39300"}}},
+				"PortBindings": map[string]any{"80/tcp": []any{map[string]string{"HostPort": "29300"}}},
 			}, nil),
 		},
 		{
@@ -304,8 +304,8 @@ func TestCheckAllow(t *testing.T) {
 		{
 			name: "create port at range edges", method: "POST", path: "/containers/create",
 			body: mkCreate(t, "nginx", map[string]any{"PortBindings": map[string]any{
-				"80/tcp":  []any{map[string]string{"HostPort": "39300"}},
-				"443/tcp": []any{map[string]string{"HostPort": "39399"}},
+				"80/tcp":  []any{map[string]string{"HostPort": "29300"}},
+				"443/tcp": []any{map[string]string{"HostPort": "29399"}},
 			}}, nil),
 		},
 		{
@@ -349,7 +349,7 @@ func TestCheckAllow(t *testing.T) {
 		{
 			name: "versioned plain create", method: "POST", path: "/v1.47/containers/create",
 			body: mkCreate(t, "nginx", map[string]any{
-				"PortBindings": map[string]any{"80/tcp": []any{map[string]string{"HostPort": "39301"}}},
+				"PortBindings": map[string]any{"80/tcp": []any{map[string]string{"HostPort": "29301"}}},
 			}, nil),
 		},
 	}

@@ -337,6 +337,27 @@ type Info struct {
 	CoversHostIP   bool      `json:"coversHostIP"`
 }
 
+// HostIP recovers the configured LAN IP from the server certificate's SANs:
+// the host IP is issued ahead of the localhost entries, so the first
+// non-loopback IP SAN is the one the owner (or the env) set. Changing the IP
+// reissues the server certificate, so this always reflects the current one.
+// Empty when there is no certificate set yet or no LAN IP was configured.
+func (s *Store) HostIP() string {
+	if s == nil {
+		return ""
+	}
+	info, err := s.Status("")
+	if err != nil {
+		return ""
+	}
+	for _, san := range info.ServerSANs {
+		if ip := net.ParseIP(san); ip != nil && !ip.IsLoopback() {
+			return ip.String()
+		}
+	}
+	return ""
+}
+
 // Status reads the pem files from disk without generating anything, and
 // reports whether the server cert covers the given host IP. It fails when the
 // set is missing or unreadable.

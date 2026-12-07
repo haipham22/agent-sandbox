@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -34,7 +33,6 @@ type fixture struct {
 
 func newFixture(t *testing.T, tokenTTL time.Duration) *fixture {
 	t.Helper()
-	log.SetOutput(io.Discard)
 	store := pki.NewStore(filepath.Join(t.TempDir(), "pki"))
 	if err := store.Ensure("127.0.0.1"); err != nil {
 		t.Fatalf("pki Ensure: %v", err)

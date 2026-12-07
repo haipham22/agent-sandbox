@@ -16,10 +16,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"sync"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/haipham22/agent-sandbox/internal/pki"
 )
@@ -42,6 +43,8 @@ type Options struct {
 	// TokenTTL and CertTTL default to 5 minutes and 24 hours.
 	TokenTTL time.Duration
 	CertTTL  time.Duration
+	// Logger defaults to a no-op logger.
+	Logger *zap.SugaredLogger
 }
 
 // Store keeps the live enrollment tokens in memory. Tokens are single use:
@@ -127,6 +130,7 @@ type handler struct {
 	store   *pki.Store
 	tokens  *Store
 	certTTL time.Duration
+	log     *zap.SugaredLogger
 }
 
 // Handler builds the enrollment HTTP handler.
@@ -135,7 +139,11 @@ func Handler(opts Options) http.Handler {
 	if certTTL <= 0 {
 		certTTL = DefaultCertTTL
 	}
-	return &handler{store: opts.Store, tokens: opts.Tokens, certTTL: certTTL}
+	logger := opts.Logger
+	if logger == nil {
+		logger = zap.NewNop().Sugar()
+	}
+	return &handler{store: opts.Store, tokens: opts.Tokens, certTTL: certTTL, log: logger}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +176,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The token itself is never logged.
-	log.Printf("sandboxd/enroll: issued a %s client certificate (CN=%s)", h.certTTL, cn)
+	h.log.Infow("issued an enrollment client certificate", "cn", cn, "ttl", h.certTTL.String())
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.Header().Set("Content-Disposition", `attachment; filename="agent-sandbox-certs.tgz"`)
 	w.Header().Set("Cache-Control", "no-store")

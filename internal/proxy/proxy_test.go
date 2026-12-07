@@ -93,7 +93,7 @@ func TestAllowPassesThrough(t *testing.T) {
 	r := createReq(t, "docker", map[string]any{
 		"Image": "nginx",
 		"HostConfig": map[string]any{
-			"PortBindings": map[string]any{"80/tcp": []any{map[string]string{"HostPort": "39300"}}},
+			"PortBindings": map[string]any{"80/tcp": []any{map[string]string{"HostPort": "29300"}}},
 		},
 	})
 	w := httptest.NewRecorder()
@@ -105,7 +105,7 @@ func TestAllowPassesThrough(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("upstream hits = %d, want 1", hits.Load())
 	}
-	if got, _ := lastBody.Load().(string); !strings.Contains(got, "39300") {
+	if got, _ := lastBody.Load().(string); !strings.Contains(got, "29300") {
 		t.Errorf("upstream body %q lost the replayed JSON", got)
 	}
 }
@@ -133,7 +133,7 @@ func TestBuildBodyStreamsUntouched(t *testing.T) {
 func TestOversizeCreateBodyRejected(t *testing.T) {
 	sock, hits, _ := upstreamOn(t)
 	srv := New(Options{InnerSocket: sock, Policy: policy.Config{
-		PortMin: 39300, PortMax: 39399, MaxBody: 64,
+		PortMin: 29300, PortMax: 29399, MaxBody: 64,
 	}})
 	r := createReq(t, "docker", map[string]any{
 		"Image":      strings.Repeat("x", 200),

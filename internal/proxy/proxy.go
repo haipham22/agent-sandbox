@@ -188,8 +188,14 @@ func (s *Server) logEntry(r *http.Request, decision, reason, image string, statu
 	if s.logOut == nil {
 		return
 	}
+	level := "INFO"
+	if decision != "allow" {
+		level = "WARN" // denies and upstream errors stand out
+	}
 	e := logLine{
 		Time:     time.Now().UTC().Format(time.RFC3339Nano),
+		Level:    level,
+		Msg:      "api request",
 		Method:   r.Method,
 		Path:     r.URL.Path,
 		CN:       clientCN(r),
@@ -209,8 +215,12 @@ func (s *Server) logEntry(r *http.Request, decision, reason, image string, statu
 	_, _ = s.logOut.Write(append(b, '\n'))
 }
 
+// logLine has the same shape as every other sandboxd log line (log/slog's
+// JSON layout: time, level, msg, then fields).
 type logLine struct {
 	Time     string `json:"time"`
+	Level    string `json:"level"`
+	Msg      string `json:"msg"`
 	Method   string `json:"method"`
 	Path     string `json:"path"`
 	CN       string `json:"cn,omitempty"`
@@ -220,7 +230,21 @@ type logLine struct {
 	Status   int    `json:"status,omitempty"`
 }
 
+// cnKey carries the identity of an in-process caller (the MCP server), which
+// has no TLS peer certificate of its own.
+type cnKey struct{}
+
+// WithClientCN marks a request built in-process (by the MCP server) with the
+// identity it acts for, so policy logs, the deny log and the connection log
+// attribute it like a TLS client.
+func WithClientCN(ctx context.Context, cn string) context.Context {
+	return context.WithValue(ctx, cnKey{}, cn)
+}
+
 func clientCN(r *http.Request) string {
+	if cn, ok := r.Context().Value(cnKey{}).(string); ok {
+		return cn
+	}
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		return ""
 	}

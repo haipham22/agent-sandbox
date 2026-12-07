@@ -268,7 +268,7 @@ func (c Config) checkPortBindings(pb map[string][]portBinding) Decision {
 	return Decision{}
 }
 
-// parsePortSpec parses "39300" or "39300-39399" into an inclusive range.
+// parsePortSpec parses "29300" or "29300-29399" into an inclusive range.
 func parsePortSpec(s string) (int, int, error) {
 	loStr, hiStr, hasHi := strings.Cut(s, "-")
 	lo, err := strconv.Atoi(strings.TrimSpace(loStr))

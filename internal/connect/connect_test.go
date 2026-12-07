@@ -2,6 +2,7 @@ package connect
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -20,7 +21,7 @@ func goldenParams(t *testing.T) Params {
 		Name:       "sandbox",
 		Host:       "192.168.0.42",
 		Port:       2376,
-		PortRange:  "39300-39399",
+		PortRange:  "29300-29399",
 		CACert:     goldenCA,
 		ClientCert: goldenCert,
 		ClientKey:  goldenKey,
@@ -97,7 +98,7 @@ func TestRenderAgentGolden(t *testing.T) {
 		`an isolated Docker daemon ("sandbox")`,
 		"docker --context sandbox <command>",
 		"DOCKER_CONTEXT=sandbox",
-		"Publish ports only inside the allowed range 39300-39399",
+		"Publish ports only inside the allowed range 29300-29399",
 		"Bind mounts only see files inside the sandbox",
 		`{"message": "agent-sandbox: <reason> — <fix>"}`,
 		"do not send it through shared chats",
@@ -250,22 +251,42 @@ func TestLabelSuffixAppearsInEcho(t *testing.T) {
 	}
 }
 
-func TestMCPConfigJSON(t *testing.T) {
-	got := tokenParams(t).MCPConfigJSON()
-	for _, want := range []string{
-		`"mcpServers"`,
-		`"command": "uvx"`,
-		`"args": ["mcp-server-docker"]`,
-		`"DOCKER_HOST": "tcp://192.168.0.42:2376"`,
-		`"DOCKER_TLS_VERIFY": "1"`,
-		`"DOCKER_CERT_PATH": "${HOME}/.agent-sandbox/sandbox"`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("MCP config missing %q in:\n%s", want, got)
-		}
+func TestMCPOverHTTP(t *testing.T) {
+	p := tokenParams(t)
+	p.MCPPort = 2378
+	if got, want := p.MCPAddCommand(), "claude mcp add --transport http sandbox http://192.168.0.42:2378/mcp"; got != want {
+		t.Errorf("MCPAddCommand = %q, want %q", got, want)
 	}
-	if strings.Contains(got, "PRIVATE KEY") {
+	// The one-time registration carries no secret.
+	if strings.Contains(p.MCPAddCommand(), p.Token) {
+		t.Error("the registration command must not carry the token")
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Type    string            `json:"type"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(p.MCPConfigJSON()), &cfg); err != nil {
+		t.Fatalf("MCP config is not valid JSON: %v\n%s", err, p.MCPConfigJSON())
+	}
+	s := cfg.MCPServers["sandbox"]
+	if s.Type != "http" || s.URL != "http://192.168.0.42:2378/mcp" || s.Headers["Authorization"] != "Bearer onetimetoken" {
+		t.Errorf("MCP config server = %+v", s)
+	}
+	if strings.Contains(p.MCPConfigJSON(), "PRIVATE KEY") {
 		t.Error("MCP config must never contain key material")
+	}
+	// The agent prompt names the connect tool, carries the token and the URL.
+	prompt, err := p.TokenPrompt(FormatMCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"connect" tool`, "onetimetoken", "claude mcp add --transport http sandbox http://192.168.0.42:2378/mcp"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("MCP prompt missing %q:\n%s", want, prompt)
+		}
 	}
 }
 

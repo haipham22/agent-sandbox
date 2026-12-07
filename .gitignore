@@ -2,6 +2,9 @@
 /out/
 /sandboxd
 
+# npm launcher dependencies (none at runtime, but pnpm creates the folder)
+node_modules/
+
 # local env
 .env
 

@@ -208,6 +208,12 @@ document.body.addEventListener('click', (e) => {
   for (const b of document.querySelectorAll('[data-conn]')) {
     b.setAttribute('aria-selected', b.dataset.conn === currentFormat ? 'true' : 'false');
   }
+  // MCP hands out a token to paste; the docker CLI types a command to run.
+  const copyBtn = document.getElementById('copy-btn');
+  if (copyBtn) {
+    copyBtn.dataset.i18n = currentFormat === 'mcp' ? 'connect.copyToken' : 'connect.copyCmd';
+    copyBtn.textContent = t(copyBtn.dataset.i18n);
+  }
   resetConnectPane();
 });
 

@@ -2,27 +2,28 @@
 
 A private Docker daemon for AI agents on other machines in your LAN.
 
-An AI agent (Claude Code, or any tool that drives `docker`) running on another
-computer — a shared Mac, a laptop — often needs to build and run containers on
-*your* machine. The usual options are bad: share your `docker.sock` and the
-agent owns your whole machine, or open SSH and it owns it anyway.
+An AI agent (Claude Code, or any MCP client) running on another computer — a
+shared Mac, a laptop — often needs to build and run containers on *your*
+machine. The usual options are bad: share your `docker.sock` and the agent owns
+your whole machine, or open SSH and it owns it anyway.
 
-**agent-sandbox** is a single `docker run` that starts an isolated Docker
-daemon inside a container on your host. Your agent connects to that sandbox
-daemon over mTLS with the plain `docker` CLI (`docker --context sandbox`) and
-can build, run and compose freely — while being unable to touch your real
-Docker, your containers, or your files.
+**agent-sandbox** runs an isolated Docker daemon inside a container on your
+machine and serves it to the agent as an **MCP server over HTTP**. The agent
+machine plugs in a URL and installs nothing. Every Docker call goes through a
+policy proxy, so the agent can build and run freely but can never touch your
+real Docker, your containers or your files.
 
 ```mermaid
 flowchart LR
-    cli["AI agent<br>docker --context sandbox"] -->|"mTLS"| proxy
+    agent["AI agent<br>(MCP client)"] -->|"MCP over HTTP<br>one-time token"| mcp
+    cli["docker CLI<br>(advanced)"] -->|"mTLS"| proxy
     you["you<br>localhost only"] --> ui
 
-    subgraph host["docker host"]
+    subgraph host["your machine"]
         subgraph sandbox["agent-sandbox container"]
-            proxy["sandboxd<br>mTLS policy proxy"]
-            proxy -->|"unix socket"| dockerd["inner dockerd"]
-            ui["web UI"]
+            mcp["MCP server"] --> proxy
+            proxy["policy proxy"] -->|"unix socket"| dockerd["inner dockerd"]
+            ui["owner page"]
         end
         apps["agent apps<br>published ports"]
     end
@@ -30,156 +31,166 @@ flowchart LR
     dockerd --> apps
 ```
 
-No SSH anywhere, and nothing custom on the agent side: the agent uses the
-stock [`mcp-server-docker`](https://github.com/ckreiling/mcp-server-docker) MCP
-server, or just the plain Docker CLI (`docker compose` included).
+No SSH anywhere, and nothing to install on the agent machine.
 
 ## Quick start
 
-**1. Start the sandbox on your machine:**
+**1. On your machine** (needs Docker and Node.js 20+):
 
 ```sh
-docker run -d --name agent-sandbox \
-  --privileged --memory=6g \
-  -p 2376:2376 \
-  -p 2377:2377 \
-  -p 127.0.0.1:8080:8080 \
-  -p 39300-39399:39300-39399 \
-  -e SANDBOX_HOST_IP=<your-LAN-IP> \
-  ghcr.io/haipham22/agent-sandbox:latest   # or build locally: docker build -t agent-sandbox:dev .
+npx -y @haipham22/agent-sandbox
 ```
 
-`--privileged` is required: this is Docker-in-Docker. The sandbox's power is
-bounded by its own container, not by your daemon (see [Security model](#security-model)).
+It detects your LAN IP, starts the sandbox in the foreground and prints
+everything the agent machine needs. **Ctrl+C stops it**; images and
+certificates stay in Docker volumes for the next run.
 
-**2. Generate a connection** — open `http://localhost:8080`, pick the
-connection type (**MCP** for Claude Code — the default — **Shell** for
-macOS/Linux, or **PowerShell**), optionally type a project label, and click
-**Generate connection command**. Then:
+```
+  agent-sandbox is running — Ctrl+C stops it.
 
-- **Copy prompt for agent** — the easy path: send it to the agent and it sets
-  itself up (for MCP: fetch the certificates, then `claude mcp add` the
-  sandbox for the current project).
-- **Copy command** — run it yourself in a terminal on the agent machine.
+  Owner page (this machine only):  http://localhost:8080
+  MCP URL for the agent machine:   http://192.168.1.20:2378/mcp
 
-The command carries only the public CA certificate and a one-time token
-(single use, expires in 5 minutes — run it right away). The agent machine
-trades the token for a client certificate that lives ~24 hours, so no
-long-lived key ever sits in a chat log; share a fresh command for the next
-session. The old direct-embed command, which contains the private key, is
-still there under *Advanced*.
+  On the agent machine, once (installs nothing):
+    claude mcp add --transport http sandbox http://192.168.1.20:2378/mcp
 
-**3. Use it:**
+  Token for this session — paste it into the agent's chat (one-time, expires in 5 minutes):
+    3f9a…
+```
+
+**2. On the agent machine, once:** run the `claude mcp add …` line it printed.
+
+**3. Every session:** paste the token into the agent's chat. The agent calls
+the sandbox's `connect` tool with it, and then uses the Docker tools
+(`run_container`, `exec`, `container_logs`, `build_image`,
+`copy_to_container`, `docker_api`, …). The token is single use and the session
+ends with the agent's session; the next session needs a fresh token:
 
 ```sh
-docker --context sandbox run -d -p 39300:80 nginx
-curl http://<your-LAN-IP>:39300   # 200 ✓
+npx -y @haipham22/agent-sandbox token          # on your machine, while the sandbox runs
 ```
 
-Every connection type also creates this `docker` context, so the CLI works
-even when the agent talks to the sandbox through MCP.
+You can also put the token in the MCP configuration instead of the chat
+(`.mcp.json`: `"headers": {"Authorization": "Bearer <token>"}`); replace it
+every session. The owner page (`http://localhost:8080`) shows the same token,
+the registration command and a ready-made prompt for the agent.
 
-**Shared agent machine?** Each person (or project) exports
-`AGENT_SANDBOX_DIR` before running the command, so their certificates land in
-their own directory instead of the default `~/.agent-sandbox/<name>`. Give
-each one its own project label: every generated command issues its own
-certificate (`CN=agent-<label>`), shown per client under *Recent connections*.
+Options: `--host-ip <ip>` (override the detected LAN IP), `--label <name>`
+(project label, shown per session under *Recent connections*),
+`--memory 6g`, `--verbose`, `--image <ref>`.
+
+### Advanced: the full docker CLI
+
+MCP tools cover running, building (from files the agent sends) and inspecting
+containers. For `docker compose`, builds from a folder on the agent machine or
+`exec -it`, the agent machine can use the real docker CLI over **mTLS**
+instead: it needs the docker CLI, and it keeps a short-lived client certificate
+on disk. Get the command from the owner page (*Advanced — full docker CLI*) or
+with `npx -y @haipham22/agent-sandbox token --shell` (`--powershell` for
+Windows), run it on the agent machine, then:
+
+```sh
+docker --context sandbox compose up
+```
+
+On a shared agent machine, export `AGENT_SANDBOX_DIR` first so each person's
+certificates land in their own directory.
 
 ## What the agent can and cannot do
 
-The policy proxy (mTLS, TLS 1.3, client certificate required) inspects every
-API call before it reaches the inner daemon. Denied calls return **403** with
-a JSON message that explains why and how to fix it — the agent can read and
+The policy proxy inspects every Docker API call — from MCP tools and from the
+docker CLI alike — before it reaches the inner daemon. A refused call comes
+back with a message that explains why and how to fix it, so the agent can
 self-correct:
 
 | Requested | Verdict |
 |---|---|
-| `--privileged`, `--cap-add`, `--device`, `--gpus`, `--device-cgroup-rule` | 403 |
-| `--pid host`, `--ipc host`, `--network host`, other host namespace modes | 403 |
-| `--security-opt unconfined` / `label=disable`, `--sysctl`, `--cgroup-parent`, custom `--runtime` | 403 |
-| Bind-mounting `/run`, `/var/run`, `/var/lib/docker`, `/var/lib/agent-sandbox`, `/proc`, `/sys`, `/dev`, or any `docker.sock` | 403 |
-| Publishing a host port outside `39300-39399` | 403 (the reason names the allowed range) |
-| `docker exec --privileged` | 403 |
-| `docker build --network host` | 403 (BuildKit `security.insecure` entitlements are off too) |
-| Volume `DriverOpts` with `device` or `o=bind` (disguised bind mounts) | 403 |
-| plugins · swarm · nodes · services · secrets · configs · `POST /system/*` beyond `df` | 403 |
-| Everything else — pull, build, run, compose, exec, logs, volumes, plain binds | allowed |
+| `--privileged`, `--cap-add`, `--device`, `--gpus`, `--device-cgroup-rule` | refused |
+| `--pid host`, `--ipc host`, `--network host`, other host namespace modes | refused |
+| `--security-opt unconfined` / `label=disable`, `--sysctl`, `--cgroup-parent`, custom `--runtime` | refused |
+| Bind-mounting `/run`, `/var/run`, `/var/lib/docker`, `/var/lib/agent-sandbox`, `/proc`, `/sys`, `/dev`, or any `docker.sock` | refused |
+| Publishing a host port outside `29300-29399` | refused (the reason names the allowed range) |
+| `docker exec --privileged` | refused |
+| `docker build --network host` | refused (BuildKit `security.insecure` entitlements are off too) |
+| Volume `DriverOpts` with `device` or `o=bind` (disguised bind mounts) | refused |
+| plugins · swarm · nodes · services · secrets · configs · `POST /system/*` beyond `df` | refused |
+| Everything else — pull, build, run, exec, logs, volumes, networks, plain binds | allowed |
 
 Notes:
 
-- **Bind mounts are sandbox files.** `docker compose` with `volumes: ./x:/y`
-  resolves paths against the *sandbox* filesystem (the inner daemon creates
-  the directory if missing), not against the agent machine. Build contexts,
-  on the other hand, are streamed from the agent machine and work normally.
-- Every request is logged as one JSON line (method, path, client CN,
+- **Bind mounts are sandbox files**, never the agent machine's: ship code with
+  `copy_to_container` / `build_image` (MCP) or a build context (docker CLI).
+- The port range sits below every OS's ephemeral port range, so outgoing
+  connections on your machine cannot randomly occupy it.
+- Every request is logged as one JSON line (method, path, client identity,
   decision, reason, image) — never environment variables or build args.
 
 ## Configuration
 
-Every flag has an environment variable of the same name; see
+`sandboxd` (inside the container) reads these environment variables; see
 [`deployment/.env.example`](deployment/.env.example):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SANDBOX_NAME` | `sandbox` | context name and `~/.agent-sandbox/<name>` on the agent machine |
-| `SANDBOX_HOST_IP` | *(empty)* | your LAN IP; goes into the server cert SAN. Empty = localhost-only |
-| `SANDBOX_PORT_RANGE` | `39300-39399` | host ports inner containers may publish |
-| `SANDBOX_API_PORT` | `2376` | mTLS policy proxy port |
-| `SANDBOX_ENROLL_PORT` | `2377` | TLS enrollment port: one-time tokens exchange a short-lived client cert here |
-| `SANDBOX_UI_PORT` | `8080` | web UI port (publish on `127.0.0.1` only) |
-| `SANDBOX_DATA_DIR` | `/var/lib/agent-sandbox` | PKI + config inside the container |
+| `SANDBOX_NAME` | `sandbox` | MCP server / docker context name |
+| `SANDBOX_HOST_IP` | *(empty)* | your LAN IP (the launcher detects it). Empty = localhost-only |
+| `SANDBOX_PORT_RANGE` | `29300-29399` | host ports inner containers may publish |
+| `SANDBOX_MCP_PORT` | `2378` | MCP server (HTTP) |
+| `SANDBOX_API_PORT` | `2376` | mTLS policy proxy (docker CLI) |
+| `SANDBOX_ENROLL_PORT` | `2377` | TLS enrollment for the docker CLI path |
+| `SANDBOX_UI_PORT` | `8080` | owner page (publish on `127.0.0.1` only) |
+| `SANDBOX_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+| `SANDBOX_DATA_DIR` | `/var/lib/agent-sandbox` | certificates inside the container |
 | `SANDBOX_DOCKER_ROOT` | `/var/lib/docker` | inner daemon data root |
 | `SANDBOX_INNER_SOCKET` | `/run/inner/docker.sock` | inner unix socket |
 | `SANDBOX_DOCKERD_BIN` | `dockerd` | dockerd binary to supervise |
 
-Housekeeping commands (run inside the container via `docker exec`):
-
-```sh
-docker exec agent-sandbox sandboxd status             # certificate store state
-docker exec agent-sandbox sandboxd rotate             # new CA + server + client certs;
-                                                      # old connections die within seconds, no restart needed
-docker exec agent-sandbox sandboxd connect --format=all
-```
-
-If your LAN IP changes, `rotate --host-ip=<new-ip>` (or restart with a new
-`SANDBOX_HOST_IP`) reissues the server certificate; existing client
-certificates keep working because the CA rotates only when you say so.
-
 ## Security model
 
-Three layers, and one thing they do not protect:
-
 1. **Policy proxy** — blocks every way of asking for elevated privileges
-   *inside* the sandbox. Escaping the sandbox from an agent call requires a
-   kernel vulnerability, not a Docker flag.
-2. **Container boundary** — dind needs `--privileged`, which is why the
-   sandbox is its own container and never your daemon. On Docker Desktop
-   (Mac/Windows/Linux) even a sandbox escape lands inside the Docker Desktop
-   VM; folders the Desktop shares with the VM (`/Users`, `/home`) remain the
-   residual risk.
-3. **Network** — client certificate mandatory, TLS 1.3 only, UI published on
-   `127.0.0.1` by default. Republishing the UI on `0.0.0.0` opens it to
-   everyone on the network; the UI has no login.
+   *inside* the sandbox, for MCP tools and the docker CLI alike. Escaping the
+   sandbox from an agent call takes a kernel vulnerability, not a Docker flag.
+2. **Container boundary** — Docker-in-Docker needs `--privileged`, which is
+   why the sandbox is its own container and never your daemon. On Docker
+   Desktop even a sandbox escape lands inside the Docker Desktop VM; folders it
+   shares with the VM (`/Users`, `/home`) remain the residual risk.
+3. **Access**
+   - **MCP runs over plain HTTP on the LAN**, so the agent machine installs no
+     certificate. A session unlocks only with a one-time token (5 minutes to
+     use, never reusable) and ends with the agent's session (idle 12 h, at most
+     24 h). Browser requests are refused. *Residual risk:* someone able to sniff
+     your LAN could see a token or hijack a running session — on an untrusted
+     network, use the mTLS docker CLI path instead. **Revoke** on the owner page
+     cuts every MCP session and every pending token at once.
+   - The **docker CLI path** is mutual TLS 1.3 with short-lived client
+     certificates.
+   - The **owner page** is published on `127.0.0.1` only and has no login;
+     republishing it on `0.0.0.0` opens it to the whole network.
 
 **Not protected:** what the agent does *with* its sandbox — it can reach the
-LAN and the internet from inside. Restricting egress (e.g. a flag to block
-LAN ranges) is on the roadmap.
+LAN and the internet from inside. Restricting egress (e.g. a flag to block LAN
+ranges) is on the roadmap.
 
 ## Building from source
 
 ```sh
-make check   # gofmt, go vet, golangci-lint v2 (via go run, no install)
-make test    # go test ./... -race
+make check                      # gofmt, go vet, golangci-lint v2 (via go run, no install)
+make test                       # go test ./... -race
 docker build -t agent-sandbox:dev .
+(cd npx && pnpm test)           # launcher tests (no runtime dependencies)
+node npx/bin/agent-sandbox.js --image agent-sandbox:dev
 ```
 
-Requirements: Go 1.26+, Docker. No third-party Go dependencies.
+Requirements: Go 1.26+, Docker, Node.js 20+ with pnpm. Go dependencies:
+[`govern`](https://github.com/haipham22/govern) (service lifecycle) and zap
+(logging); nothing in the dependency tree speaks SSH.
 
 ## Roadmap
 
-- [x] **M1** — supervisor, PKI, policy proxy, `sandboxd connect`, Dockerfile
-- [x] **M2** — web UI (vi/en): status, IP entry, one-time-token connections (MCP / Shell / PowerShell), revoke, clean up, recent connections, deny log
-- [ ] **M3** — README/SECURITY, `compose.yaml`, multi-arch CI, GHCR release
+- [x] **M1** — supervisor, PKI, policy proxy, Dockerfile
+- [x] **M2** — owner page (vi/en): status, connections, revoke, clean up, recent connections, deny log
+- [x] **MCP** — MCP server over HTTP, one-time tokens, `npx` launcher
+- [ ] **M3** — SECURITY.md, multi-arch CI, GHCR image and npm release
 - [ ] **M4** — Docker Desktop extension
 
 ## License
