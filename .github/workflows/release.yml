@@ -1,11 +1,17 @@
 name: release
 
-# On a version tag: publish the multi-arch sandbox image to ghcr.io and (once
-# the NPM_TOKEN secret or PUBLISH_NPM variable is configured) the launcher
-# package to npm.
+# Releasing = edit the VERSION file at the repo root and push to main.
+# This workflow then publishes the sandbox image to ghcr.io (linux/amd64 +
+# linux/arm64, tags: <version>, <major>, latest) and, once the repo opts in
+# (PUBLISH_NPM=true variable plus NPM_TOKEN secret), the launcher package to
+# npm with the same version. Version tags (v*) keep working too.
+
 on:
   push:
+    branches: [main]
+    paths: ["VERSION"]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +22,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Read the version
+        id: version
+        run: |
+          if [ -f VERSION ]; then
+            v=$(tr -d '[:space:]' < VERSION)
+          else
+            v=${GITHUB_REF_NAME#v} # a version tag: v1.2.3 → 1.2.3
+          fi
+          echo "publishing $v"
+          if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$v"; then
+            echo "::error::VERSION must be exactly major.minor.patch (got: $v)"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "major=${v%%.*}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -28,8 +49,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=${{ steps.version.outputs.major }}
             type=raw,value=latest
       - uses: docker/build-push-action@v6
         with:
@@ -38,6 +59,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -57,6 +80,8 @@ jobs:
         with:
           node-version: 24
           registry-url: "https://registry.npmjs.org"
+      - name: Sync the launcher version from VERSION
+        run: cd npx && pnpm version "$(tr -d '[:space:]' < ../VERSION)" --no-git-tag-version
       - run: cd npx && pnpm install --frozen-lockfile && pnpm test
       - run: cd npx && pnpm publish --no-git-checks --access public
         env:

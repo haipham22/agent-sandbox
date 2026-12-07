@@ -181,6 +181,11 @@ docker build -t agent-sandbox:dev .
 node npx/bin/agent-sandbox.js --image agent-sandbox:dev
 ```
 
+Releasing a new version is one line: edit the [`VERSION`](VERSION) file and
+push to `main` — CI builds the image (amd64 + arm64) for ghcr.io and, if the
+repo is opted in (`PUBLISH_NPM` variable + `NPM_TOKEN` secret), publishes the
+launcher package to npm with the same version.
+
 Requirements: Go 1.26+, Docker, Node.js 20+ with pnpm. Go dependencies:
 [`govern`](https://github.com/haipham22/govern) (service lifecycle) and zap
 (logging); nothing in the dependency tree speaks SSH.
