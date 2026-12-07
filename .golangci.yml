@@ -1,0 +1,20 @@
+version: "2"
+
+linters:
+  # govet is on by default in v2.
+  enable:
+    - errcheck
+    - ineffassign
+    - staticcheck
+    - unused
+
+formatters:
+  enable:
+    - gofmt
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule
