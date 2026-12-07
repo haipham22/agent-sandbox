@@ -49,6 +49,27 @@
      the same one-time token. */}}
 {{define "token"}}<span data-cmd>{{.Cmd}}</span><textarea hidden data-prompt>{{.Prompt}}</textarea>{{end}}
 
+{{/* Access tokens: [data-token] rows carry the label for per-token revoke.
+     The freshly created one (data-new) shows the full material exactly once. */}}
+{{define "tokens"}}{{range .}}<div class="flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-700 py-1.5">
+  <span class="font-mono text-sm font-semibold">{{.Label}}</span>
+  <span class="font-mono text-xs text-slate-500 dark:text-slate-400">{{.Prefix}}…</span>
+  {{if .Forever}}<span class="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400" data-i18n="tokens.forever"></span>
+  {{else if .Expired}}<span class="text-[11px] font-semibold uppercase text-red-600 dark:text-red-400" data-i18n="tokens.expired"></span>
+  {{else}}<time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.ExpiresAt}}"></time>{{end}}
+  {{if .Used}}<span class="text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.lastUsed"></span><time class="text-xs text-slate-500 dark:text-slate-400" datetime="{{.LastUsedAt}}"></time>{{else}}<span class="text-xs text-slate-400 dark:text-slate-500" data-i18n="tokens.neverUsed"></span>{{end}}
+  {{if and (not .Revoked) (not .Expired)}}<span class="text-xs text-emerald-700 dark:text-emerald-400" data-i18n="tokens.sessionsCount"></span><span class="text-xs font-mono text-emerald-700 dark:text-emerald-400" data-sessions="{{.Label}}">{{.Sessions}}</span>{{end}}
+  <button type="button" data-revoke-token="{{.Label}}" class="ml-auto px-2 py-0.5 rounded-md text-xs font-semibold border border-red-300 dark:border-red-500/50 text-red-600 dark:text-red-400 hover:bg-red-600 hover:border-red-600 hover:text-white cursor-pointer" data-i18n="tokens.revoke"></button>
+</div>{{else}}<span class="text-slate-400 dark:text-slate-500 text-sm" data-i18n="tokens.none"></span>{{end}}{{end}}
+
+{{define "tokenNew"}}<div class="font-sans whitespace-normal w-full">
+<p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.once"></p>
+<pre id="new-token" data-copy="#new-token" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm break-all select-all cursor-pointer">{{.Token}}</pre>
+<p class="m-0 mt-3 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.setupOnce"></p>
+<pre id="token-setup" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">{{.Setup}}</pre>
+<button type="button" data-copy="#token-setup" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer" data-i18n="connect.copy"></button>
+</div>{{end}}
+
 {{define "mcp"}}<div class="font-sans whitespace-normal">
 <p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="mcp.tokenLabel"></p>
 <pre id="mcp-token" data-cmd class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm leading-relaxed whitespace-pre-wrap break-all select-all">{{.Token}}</pre>

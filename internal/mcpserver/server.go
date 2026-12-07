@@ -48,6 +48,9 @@ type Options struct {
 	Version string
 	// Tokens is the one-time token store shared with the enrollment flow.
 	Tokens *enroll.Store
+	// Persistent holds the long-lived access tokens (checked first); nil in
+	// older setups.
+	Persistent *enroll.PersistentStore
 	// Docker is the policy proxy's handler; tools replay Docker Engine API
 	// requests through it in-process.
 	Docker http.Handler
@@ -96,8 +99,29 @@ func New(opts Options) *Server {
 // the token store's RevokeAll.
 func (s *Server) RevokeAll() { s.sessions.revokeAll() }
 
+// authenticate resolves a presented token to a project label: long-lived
+// access tokens first, then a one-time enrollment token.
+func (s *Server) authenticate(token string) (string, bool) {
+	if s.opts.Persistent != nil {
+		if label, ok := s.opts.Persistent.Authenticate(token); ok {
+			return label, true
+		}
+	}
+	if s.opts.Tokens != nil {
+		return s.opts.Tokens.Consume(token)
+	}
+	return "", false
+}
+
+// RevokeByLabel ends the sessions of one project — its access token was
+// revoked individually.
+func (s *Server) RevokeByLabel(label string) { s.sessions.revokeByLabel(label) }
+
 // ActiveSessions counts unlocked sessions (for the status panel).
 func (s *Server) ActiveSessions() int { return s.sessions.unlockedCount() }
+
+// SessionsByLabel counts active unlocked sessions per project label.
+func (s *Server) SessionsByLabel() map[string]int { return s.sessions.byLabel() }
 
 // ServeHTTP implements the Streamable HTTP transport (JSON responses only).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +237,7 @@ func (s *Server) initSession(r *http.Request) (*session, error) {
 		return nil, err
 	}
 	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && strings.TrimSpace(tok) != "" {
-		if label, ok := s.opts.Tokens.Consume(strings.TrimSpace(tok)); ok {
+		if label, ok := s.authenticate(strings.TrimSpace(tok)); ok {
 			s.sessions.update(sess, func(x *session) { x.unlocked, x.label = true, label })
 			s.opts.Logger.Infow("mcp session unlocked", "via", "authorization header", "cn", sess.cn(), "remote", sess.remote)
 		} else {

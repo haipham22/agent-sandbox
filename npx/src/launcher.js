@@ -8,6 +8,7 @@ import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline';
 
 import { pickHostIP } from './host-ip.js';
+import { allocateInstance, BASE, validLabel } from './instances.js';
 import { formatLogLine } from './sandbox-log.js';
 
 export const DEFAULTS = {
@@ -33,15 +34,15 @@ function docker(args) {
 }
 
 /** The arguments of `docker run` for the sandbox (exported for tests). */
-export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind = DEFAULTS.uiBind }) {
+export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind = DEFAULTS.uiBind, inst = null }) {
   const d = DEFAULTS;
   const args = [
     'run', '--rm', '--name', name, '--privileged',
-    '-p', `${d.apiPort}:${d.apiPort}`,
-    '-p', `${d.enrollPort}:${d.enrollPort}`,
-    '-p', `${d.mcpPort}:${d.mcpPort}`,
-    '-p', `${uiBind}:${d.uiPort}:${d.uiPort}`, // owner page stays local unless --allow-hosts
-    '-p', `${d.portRange}:${d.portRange}`,
+    '-p', `${inst ? inst.api : d.apiPort}:${d.apiPort}`,
+    '-p', `${inst ? inst.enroll : d.enrollPort}:${d.enrollPort}`,
+    '-p', `${inst ? inst.mcp : d.mcpPort}:${d.mcpPort}`,
+    '-p', `${uiBind}:${inst ? inst.ui : d.uiPort}:${d.uiPort}`, // owner page stays local unless --allow-hosts
+    '-p', `${inst ? `${inst.rangeStart}-${inst.rangeEnd}` : d.portRange}:${d.portRange}`,
     // Named volumes: images and certificates survive between runs.
     '-v', `${name}-docker:/var/lib/docker`,
     '-v', `${name}-state:/var/lib/agent-sandbox`,
@@ -55,24 +56,6 @@ export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind =
   if (memory) args.push('--memory', memory);
   args.push(image);
   return args;
-}
-
-/** Asks the sandbox UI (127.0.0.1 only) for a one-time token. */
-export async function mintToken({ format = 'mcp', label = '' } = {}) {
-  const q = new URLSearchParams({ format });
-  if (label) q.set('label', label);
-  let res;
-  try {
-    res = await fetch(`http://127.0.0.1:${DEFAULTS.uiPort}/api/connect/token?${q}`, {
-      method: 'POST',
-      headers: { Accept: 'application/json' },
-    });
-  } catch {
-    throw new LaunchError('the sandbox is not running on this machine — start it with: npx -y @haipham22/agent-sandbox');
-  }
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new LaunchError(body.message ?? `the sandbox refused (HTTP ${res.status})`);
-  return body;
 }
 
 async function waitReady(child, deadline) {
@@ -182,11 +165,126 @@ export async function up(opts = {}) {
  * Prints a fresh token (MCP) or a docker context command (--shell /
  * --powershell) for a sandbox already running on this machine.
  */
-export async function token({ label = '', format = 'mcp', out = process.stdout } = {}) {
-  const info = await mintToken({ format, label });
+export async function token({ label = '', format = 'mcp', sandbox = 'sandbox', expires = '', out = process.stdout } = {}) {
+  if (expires) {
+    const r = await fetch(`http://127.0.0.1:${uiPortOf(sandbox)}/api/tokens`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, expires }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new LaunchError(body.message ?? `HTTP ${r.status}`);
+    out.write(`${body.token}\n\n  Long-lived access token for "${body.label}"${body.expiresAt ? ` — expires ${body.expiresAt}` : ' — never expires'}.\n  Paste it into the agent machine's .mcp.json (Authorization header). Revoke per token on the owner page.\n`);
+    return;
+  }
+  const info = await mintToken({ format, label, uiPort: uiPortOf(sandbox) });
   if (format === 'mcp') {
     out.write(`${info.token}\n\n  One-time, expires in 5 minutes. Paste it into the agent's chat.\n  Not plugged in yet? On the agent machine: ${info.setup}\n`);
   } else {
     out.write(`${info.command}\n`);
   }
 }
+
+/** The published owner-page port of one sandbox instance. */
+export function uiPortOf(sandbox) {
+  const name = sandbox === 'sandbox' ? 'agent-sandbox' : `agent-sandbox-${sandbox}`;
+  const r = spawnSync('docker', ['port', name, String(DEFAULTS.uiPort)], { encoding: 'utf8' });
+  const m = (r.stdout || '').match(/:(\d+)\s*$/);
+  if (!m) throw new LaunchError(`no sandbox named "${sandbox}" is running — see: npx -y @haipham22/agent-sandbox list`);
+  return Number(m[1]);
+}
+
+/** mintToken against a specific instance's owner page. */
+export async function mintToken({ format = 'mcp', label = '', uiPort = DEFAULTS.uiPort } = {}) {
+  const q = new URLSearchParams({ format });
+  if (label) q.set('label', label);
+  let res;
+  try {
+    res = await fetch(`http://127.0.0.1:${uiPort}/api/connect/token?${q}`, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+    });
+  } catch {
+    throw new LaunchError('the sandbox is not running on this machine — start it with: npx -y @haipham22/agent-sandbox');
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new LaunchError(body.message ?? `the sandbox refused (HTTP ${res.status})`);
+  return body;
+}
+
+/* --- multiple instances --- */
+
+function containerList() {
+  const r = spawnSync('docker', ['ps', '-a', '--format', '{{.Names}}\t{{.Status}}', '--filter', 'name=^agent-sandbox'], { encoding: 'utf8' });
+  return (r.stdout || '').split('\n').filter(Boolean).map((line) => {
+    const [name, ...rest] = line.split('\t');
+    return { name, status: rest.join('\t') };
+  });
+}
+
+export function add(label, opts = {}) {
+  const out = opts.out ?? process.stdout;
+  if (!validLabel(label)) {
+    throw new LaunchError(`the label must be lowercase letters, digits, dashes or underscores (max 32): "${label}"`);
+  }
+  if (docker(['version', '--format', '{{.Server.Version}}']) === null) {
+    throw new LaunchError('Docker is not reachable — install or start Docker and try again');
+  }
+  const mine = containerList().filter((c) => c.name === `agent-sandbox-${label}`);
+  if (mine.length && mine[0].status.startsWith('Up')) {
+    throw new LaunchError(`a sandbox named "agent-sandbox-${label}" is already running — see: npx -y @haipham22/agent-sandbox list`);
+  }
+  const existing = containerList()
+    .filter((c) => /^agent-sandbox/.test(c.name) && c.name !== 'agent-sandbox')
+    .map((c, i) => ({ index: i + 1, label: c.name.replace('agent-sandbox-', '') }));
+  const inst = allocateInstance(existing, label);
+
+  const pick = pickHostIP(networkInterfaces());
+  let hostIP = opts.hostIP;
+  if (!hostIP) {
+    if (!pick.ip) throw new LaunchError('no LAN IPv4 address found — pass one with --host-ip <ip>');
+    hostIP = pick.ip;
+  }
+  const args = runArgs({ image: opts.image ?? DEFAULTS.image, name: inst.container, hostIP, memory: opts.memory, uiBind: DEFAULTS.uiBind, inst });
+  // A labelled instance carries its name: the MCP server name, context name
+  // and project label inside all follow it.
+  const nameIdx = args.indexOf('--name');
+  args.splice(nameIdx + 2, 0, '-e', `SANDBOX_NAME=${label}`);
+  const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  out.write(`  Starting sandbox "${label}" (MCP :${inst.mcp}, UI :${inst.ui}, app ports ${inst.rangeStart}-${inst.rangeEnd})…\n`);
+  out.write(`  Attach to its logs later with:  docker logs -f ${inst.container}\n`);
+  child.unref();
+  out.write(`  Once it is up (a few seconds), mint its token:\n`);
+  out.write(`    npx -y @haipham22/agent-sandbox token --sandbox ${label} --label ${label}\n`);
+  out.write(`  Owner page of this instance: http://localhost:${inst.ui} — create more:\n`);
+  out.write(`    npx -y @haipham22/agent-sandbox add <another-label>\n`);
+  return 0;
+}
+
+export function list() {
+  const out = opts_list_out();
+  const all = containerList().filter((c) => /^agent-sandbox/.test(c.name));
+  if (!all.length) { out.write('  No sandboxes yet — start one with: npx -y @haipham22/agent-sandbox up\n'); return 0; }
+  for (const c of all) {
+    const label = c.name === 'agent-sandbox' ? 'sandbox' : c.name.replace('agent-sandbox-', '');
+    out.write(`  ${c.name}  [${label}]  ${c.status}\n`);
+  }
+  return 0;
+}
+
+let listOut = process.stdout;
+export function setListOut(o) { listOut = o; }
+function opts_list_out() { return listOut; }
+
+export function down(label) {
+  const all = containerList().filter((c) => /^agent-sandbox/.test(c.name));
+  const targets = label ? all.filter((c) => c.name === `agent-sandbox-${label}` || c.name === 'agent-sandbox' && label === 'sandbox')
+                        : all;
+  if (!targets.length) { throw new LaunchError(label ? `no sandbox named "${label}"` : 'no sandboxes running'); }
+  for (const t of targets) {
+    out_write(`  Stopping ${t.name}…\n`);
+    spawn('docker', ['stop', '-t', String(STOP_TIMEOUT_S), t.name], { stdio: 'ignore' });
+  }
+  return 0;
+}
+
+function out_write(s) { process.stdout.write(s); }

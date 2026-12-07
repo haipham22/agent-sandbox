@@ -88,8 +88,17 @@ type Options struct {
 	// one-click choices next to the host-IP field.
 	HostIPCandidates []HostIPCandidate
 
-	// MCP ends every MCP session on revoke. Nil when the MCP server is off.
-	MCP interface{ RevokeAll() }
+	// MCP ends every MCP session on revoke and answers session counts. Nil
+	// when the MCP server is off.
+	MCP interface {
+		RevokeAll()
+		RevokeByLabel(label string)
+		SessionsByLabel() map[string]int
+	}
+
+	// Persistent holds the long-lived access tokens (hashed on disk). Nil
+	// disables the Access-tokens section.
+	Persistent *enroll.PersistentStore
 
 	// Logger defaults to a no-op logger.
 	Logger *zap.SugaredLogger
@@ -160,6 +169,9 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/denylog", h.denylog)
 	mux.HandleFunc("GET /api/connections", h.connections)
 	mux.HandleFunc("GET /api/hostips", h.hostIPChoices)
+	mux.HandleFunc("GET /api/tokens", h.tokensList)
+	mux.HandleFunc("POST /api/tokens", h.tokenCreate)
+	mux.HandleFunc("DELETE /api/tokens", h.tokenRevoke)
 	// app.js and the vendored libraries live under /static/; anything else is
 	// a 404.
 	mux.Handle("/static/", http.StripPrefix("/static/",
@@ -324,6 +336,153 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 		SuggestedIP:    h.suggestion(r.Context()),
 	}
 	h.render(w, http.StatusOK, "status", view)
+}
+
+// --- API: access tokens (long-lived, per project) ---
+
+// tokenRow is one row of the access-token table.
+type tokenRow struct {
+	Label      string
+	Prefix     string
+	ExpiresAt  time.Time
+	Forever    bool
+	Expired    bool
+	Revoked    bool // always false: revoked rows are pruned from the list
+	LastUsedAt time.Time
+	Used       bool
+	Sessions   int
+}
+
+// sessionsFor counts active MCP sessions for a label via the MCP controller.
+func (h *handler) sessionsFor(label string) int {
+	if h.opts.MCP == nil {
+		return 0
+	}
+	return h.opts.MCP.SessionsByLabel()["mcp-"+label]
+}
+
+func (h *handler) tokensList(w http.ResponseWriter, _ *http.Request) {
+	if h.opts.Persistent == nil {
+		h.render(w, http.StatusOK, "tokens", []tokenRow{})
+		return
+	}
+	rows := []tokenRow{}
+	for _, e := range h.opts.Persistent.List() {
+		rows = append(rows, tokenRow{
+			Label:      e.Label,
+			Prefix:     e.Prefix,
+			ExpiresAt:  e.ExpiresAt,
+			Forever:    e.ExpiresAt.IsZero(),
+			Expired:    e.Expired,
+			LastUsedAt: e.LastUsedAt,
+			Used:       !e.LastUsedAt.IsZero(),
+			Sessions:   h.sessionsFor(e.Label),
+		})
+	}
+	h.render(w, http.StatusOK, "tokens", rows)
+}
+
+// tokenCreate mints a long-lived access token: the full token is returned
+// exactly once, everything on disk afterwards is a hash.
+func (h *handler) tokenCreate(w http.ResponseWriter, r *http.Request) {
+	if h.opts.Persistent == nil {
+		fail(w, http.StatusServiceUnavailable, "persistent tokens are not available in this setup")
+		return
+	}
+	var body struct {
+		Label   string `json:"label"`
+		Expires string `json:"expires"` // 1w | 1m | 3m | 1y | forever | YYYY-MM-DD
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		fail(w, http.StatusBadRequest, `send {"label": "web", "expires": "1m"} as JSON`)
+		return
+	}
+	label := strings.TrimSpace(body.Label)
+	if label == "" {
+		fail(w, http.StatusBadRequest, "a project label is required")
+		return
+	}
+	if !labelPattern.MatchString(label) {
+		fail(w, http.StatusBadRequest, "label must be letters, digits or dashes, at most 32 characters")
+		return
+	}
+	var lifetime time.Duration
+	switch body.Expires {
+	case "forever":
+		lifetime = 0
+	case "", "1w", "1m", "3m", "1y":
+		lifetime, _ = enroll.LifetimeFor(body.Expires)
+	default: // a date, YYYY-MM-DD
+		day, err := time.ParseInLocation("2006-01-02", body.Expires, time.Local)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "expires must be 1w, 1m, 3m, 1y, forever or a YYYY-MM-DD date")
+			return
+		}
+		if day.Before(time.Now()) {
+			fail(w, http.StatusBadRequest, "the expiry date is in the past")
+			return
+		}
+		lifetime = time.Until(day)
+	}
+	token, err := h.opts.Persistent.NewPersistent(label, lifetime)
+	if err != nil {
+		h.opts.Logger.Errorw("mint persistent token", "error", err)
+		fail(w, http.StatusInternalServerError, "cannot mint the access token")
+		return
+	}
+	ip := h.hostIPValue()
+	if ip == "" {
+		ip = "127.0.0.1"
+	}
+	setup := connect.Params{Name: h.opts.Name, Host: ip, Port: h.opts.Port,
+		MCPPort: h.opts.MCPPort, Label: label}.MCPAddCommand()
+	var until string
+	if lifetime > 0 {
+		until = time.Now().Add(lifetime).Format(time.RFC3339)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"token":     token,
+		"label":     label,
+		"expiresAt": until,
+		"setup":     setup,
+		"url":       connect.Params{Name: h.opts.Name, Host: ip, MCPPort: h.opts.MCPPort}.MCPURL(),
+	})
+}
+
+func (h *handler) tokenRevoke(w http.ResponseWriter, r *http.Request) {
+	label := strings.TrimSpace(r.URL.Query().Get("label"))
+	if label == "" {
+		fail(w, http.StatusBadRequest, "label is required")
+		return
+	}
+	if h.opts.Persistent == nil {
+		fail(w, http.StatusServiceUnavailable, "persistent tokens are not available in this setup")
+		return
+	}
+	changed := h.opts.Persistent.Revoke(label)
+	if h.opts.MCP != nil {
+		h.opts.MCP.RevokeByLabel(label)
+	}
+	h.opts.Logger.Infow("revoked an access token", "label", label, "existed", changed)
+	h.render(w, http.StatusOK, "tokens", h.tokenRows())
+}
+
+func (h *handler) tokenRows() []tokenRow {
+	rows := []tokenRow{}
+	if h.opts.Persistent == nil {
+		return rows
+	}
+	for _, e := range h.opts.Persistent.List() {
+		rows = append(rows, tokenRow{
+			Label: e.Label, Prefix: e.Prefix, ExpiresAt: e.ExpiresAt,
+			Forever: e.ExpiresAt.IsZero(), Expired: e.Expired,
+			LastUsedAt: e.LastUsedAt, Used: !e.LastUsedAt.IsZero(),
+			Sessions: h.sessionsFor(e.Label),
+		})
+	}
+	return rows
 }
 
 // --- API: connect ---

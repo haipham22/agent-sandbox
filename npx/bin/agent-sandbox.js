@@ -4,7 +4,7 @@
 
 import { parseArgs } from 'node:util';
 
-import { LaunchError, token, up } from '../src/launcher.js';
+import { add, down, LaunchError, list, token, up } from '../src/launcher.js';
 
 const HELP = `agent-sandbox — a private Docker daemon for AI agents on other machines
 
@@ -20,6 +20,8 @@ Options:
   --allow-hosts <ip> publish the owner page on this address instead of 127.0.0.1
                      (e.g. 0.0.0.0 = every LAN machine can open it — it has no login)
   --verbose          show every log line, including dockerd and allowed requests
+  --sandbox <name>   token: address a specific sandbox instance (default: sandbox)
+  --expires <dur>    token: 1w | 1m | 3m | 1y | forever | YYYY-MM-DD (long-lived token)
   --shell            token: print a docker context command for macOS/Linux instead
   --powershell       token: print a docker context command for Windows instead
   -h, --help         show this help
@@ -36,6 +38,8 @@ async function main() {
       label: { type: 'string' },
       image: { type: 'string' },
       'allow-hosts': { type: 'string' },
+      sandbox: { type: 'string' },
+      expires: { type: 'string' },
       memory: { type: 'string' },
       verbose: { type: 'boolean' },
       shell: { type: 'boolean' },
@@ -53,9 +57,16 @@ async function main() {
   }
   if (cmd === 'token') {
     const format = values.shell ? 'shell' : values.powershell ? 'powershell' : 'mcp';
-    await token({ label: values.label, format });
+    await token({ label: values.label, format, sandbox: values.sandbox ?? 'sandbox', expires: values.expires ?? '' });
     return 0;
   }
+  if (cmd === 'add') {
+    const lbl = positionals[1];
+    if (!lbl) { process.stderr.write('agent-sandbox: add needs a label: add <label>\n'); return 2; }
+    return add(lbl, { hostIP: values['host-ip'], image: values.image, memory: values.memory });
+  }
+  if (cmd === 'list') return list();
+  if (cmd === 'down') return down(positionals[1]);
   process.stderr.write(`agent-sandbox: unknown command "${cmd}"\n\n${HELP}`);
   return 2;
 }

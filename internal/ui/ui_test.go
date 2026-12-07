@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"html"
 	"io"
@@ -102,17 +104,31 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 // fixture bundles a handler, its store, the enrollment token store and the
 // fake dockerd recorder.
 type fixture struct {
-	handler http.Handler
-	store   *pki.Store
-	tokens  *enroll.Store
-	rec     *recorder
-	mcp     *fakeMCP
+	handler    http.Handler
+	store      *pki.Store
+	tokens     *enroll.Store
+	persistent *enroll.PersistentStore
+	rec        *recorder
+	mcp        *fakeMCP
 }
 
-// fakeMCP counts RevokeAll calls from the revoke handler.
-type fakeMCP struct{ revoked int }
+// fakeMCP counts revoke calls and fakes per-label session counts.
+type fakeMCP struct {
+	revoked  int
+	byLabel  map[string]int
+	lastKick string
+}
 
 func (m *fakeMCP) RevokeAll() { m.revoked++ }
+
+func (m *fakeMCP) RevokeByLabel(label string) { m.revoked++; m.lastKick = label }
+
+func (m *fakeMCP) SessionsByLabel() map[string]int {
+	if m.byLabel == nil {
+		m.byLabel = map[string]int{"web-admin": 2, "mcp-qa": 2}
+	}
+	return m.byLabel
+}
 
 func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 	t.Helper()
@@ -121,6 +137,7 @@ func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 		t.Fatalf("pki Ensure: %v", err)
 	}
 	tokens := enroll.NewTokenStore(0)
+	persistent := enroll.NewPersistentStore(filepath.Join(t.TempDir(), "tokens"))
 	mcp := &fakeMCP{}
 	denyLog := func() []proxy.DenyEntry {
 		return []proxy.DenyEntry{
@@ -139,10 +156,11 @@ func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 		InnerSocket: sock,
 		DenyLog:     denyLog,
 		Tokens:      tokens,
+		Persistent:  persistent,
 		MCPPort:     2378,
 		MCP:         mcp,
 	})
-	return &fixture{handler: h, store: store, tokens: tokens, rec: rec, mcp: mcp}
+	return &fixture{handler: h, store: store, tokens: tokens, rec: rec, mcp: mcp, persistent: persistent}
 }
 
 // get issues a GET against the handler and returns the recorder.
@@ -959,4 +977,71 @@ func TestI18NDictionaries(t *testing.T) {
 
 func base64Of(b []byte) string {
 	return base64.StdEncoding.EncodeToString(b)
+}
+
+// --- access tokens (long-lived) ---
+
+func TestAccessTokenLifecycle(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+
+	// Create: full token returned exactly once, JSON with setup + url.
+	w := f.post(t, "/api/tokens", `{"label":"qa","expires":"1m"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create: status %d: %s", w.Code, w.Body.String())
+	}
+	var created map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("create body: %v", err)
+	}
+	if len(created["token"]) != 64 || created["label"] != "qa" || created["expiresAt"] == "" ||
+		!strings.HasPrefix(created["setup"], "claude mcp add --transport http sandbox") {
+		t.Errorf("create response = %+v", created)
+	}
+	// The row is listed, masked, with the fake session count.
+	list := f.get(t, "/api/tokens")
+	body := list.Body.String()
+	tokenHash := sha256.Sum256([]byte(created["token"]))
+	for _, want := range []string{"qa", hex.EncodeToString(tokenHash[:])[:8], `data-sessions="qa"`, ">2<"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("token list missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, created["token"]) {
+		t.Error("the full token must never reappear in the list")
+	}
+	// Bad inputs.
+	for _, bad := range []string{`{"label":"","expires":"1m"}`, `{"label":"has space","expires":"1m"}`,
+		`{"label":"qa","expires":"2w"}`, `{"label":"qa","expires":"2020-01-01"}`, `garbage`} {
+		if w := f.post(t, "/api/tokens", bad); w.Code != http.StatusBadRequest {
+			t.Errorf("bad create %s: status %d, want 400", bad, w.Code)
+		}
+	}
+	// Revoke: session kick goes to the right label, list drops the row.
+	if w := f.get(t, "/api/tokens?label="); w.Code != http.StatusOK {
+		t.Errorf("delete without label must still answer 200-empty via GET routing or 400") // GET never reaches DELETE handler
+	}
+	del := httptest.NewRequest(http.MethodDelete, "/api/tokens?label=qa", nil)
+	w = httptest.NewRecorder()
+	f.handler.ServeHTTP(w, del)
+	if w.Code != http.StatusOK {
+		t.Fatalf("revoke: status %d", w.Code)
+	}
+	if f.mcp.lastKick != "qa" {
+		t.Errorf("revoking qa must close the qa sessions (kicked %q)", f.mcp.lastKick)
+	}
+	if _, ok := f.persistent.Authenticate(created["token"]); ok {
+		t.Error("revoked token still authenticates")
+	}
+	if rows := f.persistent.List(); len(rows) != 0 {
+		t.Errorf("revoked token must leave the list, got %+v", rows)
+	}
+	// Re-creating the same label mints a working replacement.
+	w = f.post(t, "/api/tokens", `{"label":"qa","expires":"forever"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("recreate: status %d", w.Code)
+	}
+	if _, ok := f.persistent.Authenticate(created["token"]); ok {
+		t.Error("old token must stay revoked after replacement")
+	}
 }

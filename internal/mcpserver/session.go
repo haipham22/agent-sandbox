@@ -130,6 +130,18 @@ func (st *sessionStore) revokeAll() {
 	clear(st.byID)
 }
 
+// revokeByLabel ends only the sessions unlocked by the given project label
+// (the token with that label was revoked).
+func (st *sessionStore) revokeByLabel(label string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for id, s := range st.byID {
+		if s.label == label {
+			delete(st.byID, id)
+		}
+	}
+}
+
 func (st *sessionStore) unlockedCount() int {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -141,6 +153,20 @@ func (st *sessionStore) unlockedCount() int {
 		}
 	}
 	return n
+}
+
+// byLabel counts active unlocked sessions per project label.
+func (st *sessionStore) byLabel() map[string]int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pruneLocked(st.now())
+	out := map[string]int{}
+	for _, s := range st.byID {
+		if s.unlocked {
+			out[s.cn()]++
+		}
+	}
+	return out
 }
 
 func (st *sessionStore) pruneLocked(now time.Time) {

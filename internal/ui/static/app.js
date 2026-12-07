@@ -319,3 +319,67 @@ document.body.addEventListener('click', async (e) => {
 
 htmx.config.includeIndicatorStyles = false;
 
+
+/* --- access tokens: create (expiry picker), list refresh, per-token revoke --- */
+
+document.body.addEventListener('change', (e) => {
+  if (e.target.id === 'token-expiry') {
+    document.getElementById('token-date').classList.toggle('hidden', e.target.value !== 'custom');
+  }
+});
+
+document.body.addEventListener('click', async (e) => {
+  const btn = e.target.closest('#token-create');
+  if (!btn || btn.disabled) return;
+  const out = document.getElementById('token-out');
+  const msg = document.getElementById('token-msg');
+  const label = document.getElementById('token-label').value.trim();
+  const sel = document.getElementById('token-expiry').value;
+  const expires = sel === 'custom' ? document.getElementById('token-date').value : sel;
+  if (sel === 'custom' && !expires) { msg.textContent = t('tokens.needDate'); return; }
+  if (sel === 'forever') {
+    const ok = await Alpine.store('confirm').ask(t('tokens.foreverTitle'), t('tokens.foreverText'));
+    if (!ok) return;
+  }
+  btn.disabled = true;
+  msg.textContent = '';
+  try {
+    const res = await fetch('/api/tokens', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, expires }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { msg.textContent = body.message || t('error.generic'); return; }
+    // The full token is shown exactly once, right here.
+    out.innerHTML = renderNewToken(body);
+    fillText(out);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* The server's JSON is turned into the same markup the fragments.tmpl uses,
+   so the copy + i18n helpers work unchanged. */
+window.renderNewToken = (b) => {
+  const esc = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `<div class="font-sans whitespace-normal w-full">
+<p class="m-0 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.once"></p>
+<pre id="new-token" class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-sm break-all select-all cursor-pointer">${esc(b.token)}</pre>
+<p class="m-0 mt-3 mb-1 text-xs font-semibold text-slate-500 dark:text-slate-400" data-i18n="tokens.setupOnce"></p>
+<pre class="m-0 p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all select-all">${esc(b.setup)}</pre>
+<button type="button" class="mt-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border border-blue-600 text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white cursor-pointer"
+  onclick="copyText(this.previousElementSibling.textContent).then(ok => { this.textContent = ok ? t('connect.copied') : t('connect.copyFail'); setTimeout(() => this.textContent = t('connect.copy'), 2000); })" data-i18n="connect.copy"></button>
+</div>`;
+};
+
+/* Per-token revoke: confirm, then refresh the list. */
+document.body.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-revoke-token]');
+  if (!btn) return;
+  const label = btn.getAttribute('data-revoke-token');
+  const ok = await Alpine.store('confirm').ask(t('tokens.revokeTitle'), t('tokens.revokeText'));
+  if (!ok) return;
+  await fetch('/api/tokens?label=' + encodeURIComponent(label), { method: 'DELETE' });
+  htmx.trigger(document.getElementById('token-out'), 'refresh');
+  document.getElementById('token-out').dispatchEvent(new Event('htmx:refresh'));
+});

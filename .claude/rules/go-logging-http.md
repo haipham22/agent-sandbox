@@ -4,7 +4,7 @@ paths: ["**/*.go"]
 
 # Go — log, client ra ngoài
 
-**Một logger duy nhất:** zap (`*zap.SugaredLogger`), init một lần trong `main` (`newLogger` trong `cmd/sandboxd`) với **định dạng JSON của log/slog**: key `time` (RFC3339Nano), `level` (`DEBUG`/`INFO`/`WARN`/`ERROR`), `msg`, rồi các field; không `caller`. Dòng log tự ghi (access log của proxy) cũng giữ đúng shape này. Package khác nhận logger qua `Options.Logger` (nil → `zap.NewNop().Sugar()`), không gọi `govern/log.Default()`/`SetDefault` ngoài `main`, không package `logx`, không `log` chuẩn, không slog, **không `fmt.Print*`** làm log. Vòng đời service đi qua `github.com/haipham22/govern/graceful` (`Manager`: mỗi `Go` phải tự dừng khi `ctx.Done()`).
+**Một logger duy nhất:** zap (`*zap.SugaredLogger`), init một lần trong `main` (`newLogger` ở gốc repo) với **định dạng JSON của log/slog**: key `time` (RFC3339Nano), `level` (`DEBUG`/`INFO`/`WARN`/`ERROR`), `msg`, rồi các field; không `caller`. Dòng log tự ghi (access log của proxy) cũng giữ đúng shape này. Package khác nhận logger qua `Options.Logger` (nil → `zap.NewNop().Sugar()`), không gọi `govern/log.Default()`/`SetDefault` ngoài `main`, không package `logx`, không `log` chuẩn, không slog, **không `fmt.Print*`** làm log. Vòng đời service đi qua `github.com/haipham22/govern/graceful` (`Manager`: mỗi `Go` phải tự dừng khi `ctx.Done()`).
 
 **Phủ mọi lớp** (main → supervisor → proxy → pki), đủ level:
 

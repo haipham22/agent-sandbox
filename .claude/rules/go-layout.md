@@ -5,8 +5,9 @@ paths: ["**/*.go", "**/go.mod", "**/Makefile"]
 # Go — bố cục repo
 
 ```
-cmd/sandboxd/          # main mỏng: parse config, wire các package, không logic
+main.go                # mỏng: cobra root + parse config, wire các package, không logic
 internal/<pkg>/        # một package một việc; không export ra ngoài module
+npx/                   # launcher đa sandbox (Node, không dependency runtime)
 Makefile .golangci.yml
 ```
 

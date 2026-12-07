@@ -217,7 +217,7 @@ func (s *Server) toolConnect(_ context.Context, sess *session, raw json.RawMessa
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(raw, &a)
-	label, ok := s.opts.Tokens.Consume(strings.TrimSpace(a.Token))
+	label, ok := s.authenticate(strings.TrimSpace(a.Token))
 	if !ok {
 		var tooMany bool
 		s.sessions.update(sess, func(x *session) { x.failedConnects++; tooMany = x.failedConnects >= maxFailedConnects })

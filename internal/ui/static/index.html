@@ -86,6 +86,32 @@
     <p class="m-0 mt-3 rounded-lg border border-amber-300 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-500/10 px-3 py-2.5 text-sm text-amber-800 dark:text-amber-300" data-i18n="connect.warning"></p>
     <p class="m-0 mt-2 text-xs text-slate-500 dark:text-slate-400" data-i18n="connect.tokenNote"></p>
 
+    <details class="mt-4 rounded-lg border border-slate-200 dark:border-slate-700" open>
+      <summary class="px-3 py-2 text-sm font-semibold cursor-pointer select-none" data-i18n="tokens.title"></summary>
+      <div class="px-3 pb-3">
+        <p class="m-0 mb-2 text-xs text-slate-500 dark:text-slate-400" data-i18n="tokens.desc"></p>
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="token-label" type="text" maxlength="32" pattern="[A-Za-z0-9\-]*" autocomplete="off" spellcheck="false"
+            data-i18n-placeholder="tokens.labelPlaceholder"
+            class="w-44 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-mono text-sm focus:outline-2 focus:outline-blue-600">
+          <select id="token-expiry" class="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm focus:outline-2 focus:outline-blue-600">
+            <option value="1m" data-i18n="tokens.ex1m" selected></option>
+            <option value="1w" data-i18n="tokens.ex1w"></option>
+            <option value="3m" data-i18n="tokens.ex3m"></option>
+            <option value="1y" data-i18n="tokens.ex1y"></option>
+            <option value="custom" data-i18n="tokens.exCustom"></option>
+            <option value="forever" data-i18n="tokens.exForever"></option>
+          </select>
+          <input id="token-date" type="date" class="hidden px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sm">
+          <button type="button" id="token-create" class="px-3 py-1.5 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer" data-i18n="tokens.create"></button>
+        </div>
+        <div id="token-out" class="m-0 mt-2 rounded-lg border border-slate-200 dark:border-slate-700 p-0 overflow-auto max-h-80"
+          hx-get="/api/tokens" hx-trigger="load, every 10s, sandbox-refresh from:body" hx-swap="innerHTML"></div>
+        <p id="token-msg" class="m-0 mt-1.5 min-h-4 text-xs text-red-600 dark:text-red-400"></p>
+      </div>
+    </details>
+
+
     <details class="mt-3 rounded-lg border border-slate-200 dark:border-slate-700">
       <summary class="px-3 py-2 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none" data-i18n="connect.advanced"
         hx-get="/api/connect?format=shell" hx-target="#adv-shell" hx-swap="innerHTML"></summary>

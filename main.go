@@ -16,9 +16,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -27,6 +25,7 @@ import (
 	"time"
 
 	"github.com/haipham22/govern/graceful"
+	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
@@ -40,52 +39,82 @@ import (
 	"github.com/haipham22/agent-sandbox/internal/ui"
 )
 
-const usage = `sandboxd — a private Docker daemon for AI agents
-
-Usage:
-
-  sandboxd [serve]    supervise the inner dockerd, run the mTLS policy proxy
-                      and the web UI
-  sandboxd connect    print the direct-embed command an agent machine should
-                      run (contains the private key; the UI's default flow is
-                      a one-time enrollment token instead)
-                      [--format=shell|powershell|agent|all] [--host-ip=X]
-  sandboxd rotate     replace the CA, server and client certificates
-                      [--host-ip=X]
-  sandboxd status     show the certificate store
-
-Every flag has an environment variable of the same name
-(SANDBOX_NAME, SANDBOX_HOST_IP, SANDBOX_PORT_RANGE, SANDBOX_API_PORT,
-SANDBOX_ENROLL_PORT, SANDBOX_MCP_PORT, SANDBOX_UI_PORT, SANDBOX_DATA_DIR,
-SANDBOX_DOCKER_ROOT, SANDBOX_INNER_SOCKET, SANDBOX_DOCKERD_BIN,
-SANDBOX_LOG_LEVEL); see deployment/.env.example.
-`
-
 // version is set at link time (-ldflags "-X main.version=...").
 var version = "dev"
 
 func main() {
-	cmd := "serve"
-	if len(os.Args) > 1 {
-		cmd = os.Args[1]
+	root := &cobra.Command{
+		Use:           "sandboxd",
+		Short:         "a private, policy-gated Docker daemon for AI agents",
+		SilenceUsage:  true, // usage is for syntax errors, not runtime failures
+		SilenceErrors: true,
+		RunE: func(*cobra.Command, []string) error { // bare `sandboxd` = serve
+			serve()
+			return nil
+		},
 	}
-	switch cmd {
-	case "serve":
-		serve()
-	case "connect":
-		connectCmd()
-	case "rotate":
-		rotateCmd()
-	case "status":
-		statusCmd()
-	case "-h", "--help", "help":
-		fmt.Print(usage)
-	default:
-		fmt.Fprintf(os.Stderr, "sandboxd: unknown command %q\n\n%s", cmd, usage)
-		os.Exit(2)
+	root.AddCommand(newServeCmd(), newConnectCmd(), newRotateCmd(), newStatusCmd())
+	if err := root.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "sandboxd:", err)
+		os.Exit(1)
 	}
 }
 
+func newServeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "serve",
+		Short: "supervise the inner dockerd, run the policy proxy, MCP server and owner page",
+		RunE: func(*cobra.Command, []string) error {
+			serve()
+			return nil
+		},
+	}
+}
+
+func newConnectCmd() *cobra.Command {
+	var format, hostIP string
+	cmd := &cobra.Command{
+		Use:   "connect",
+		Short: "print the direct-embed connection command (contains the private key; prefer the owner page's one-time token flow)",
+		RunE: func(*cobra.Command, []string) error {
+			connectCmd(format, hostIP)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&format, "format", string(connect.FormatShell), "shell, powershell, agent or all")
+	cmd.Flags().StringVar(&hostIP, "host-ip", "", "LAN IP to put in the command (overrides SANDBOX_HOST_IP)")
+	return cmd
+}
+
+func newRotateCmd() *cobra.Command {
+	var hostIP string
+	cmd := &cobra.Command{
+		Use:   "rotate",
+		Short: "replace the CA, server and client certificates — every issued connection stops working",
+		RunE: func(*cobra.Command, []string) error {
+			rotateCmd(hostIP)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&hostIP, "host-ip", "", "LAN IP for the new server cert (overrides SANDBOX_HOST_IP)")
+	return cmd
+}
+
+func newStatusCmd() *cobra.Command {
+	var hostIP string
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "show the certificate store",
+		RunE: func(*cobra.Command, []string) error {
+			statusCmd(hostIP)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&hostIP, "host-ip", "", "report whether the server cert covers this IP")
+	return cmd
+}
+
+// flagHostIPValue reads a --host-ip string flag off a command's flag set.
 // --- configuration ---
 
 type config struct {
@@ -257,9 +286,11 @@ func serve() {
 	})
 	serveHTTP(m, logger, "policy proxy (mTLS)", cfg.apiPort, store.TLSConfig(), px)
 
-	// One-time tokens, shared by the enrollment listener (docker context
-	// path) and the MCP server (session unlock).
+	// One-time tokens (enrollment + quick MCP unlock) and long-lived access
+	// tokens (hashed, persisted in the state volume so restarts keep the
+	// team's access intact).
 	tokens := enroll.NewTokenStore(enroll.DefaultTokenTTL)
+	persistentTokens := enroll.NewPersistentStore(cfg.dataDir)
 
 	// Enrollment: TLS with the same server chain, no client certificate —
 	// the bearer token authenticates. Serves exactly POST /enroll.
@@ -270,12 +301,13 @@ func serve() {
 	// installs nothing). Sessions unlock with a one-time token; every tool
 	// call is replayed through the policy proxy above.
 	mcp := mcpserver.New(mcpserver.Options{
-		Name:    cfg.name,
-		Version: version,
-		Tokens:  tokens,
-		Docker:  px,
-		APIPort: cfg.apiPort,
-		CertDir: cfg.dataDir,
+		Name:       cfg.name,
+		Version:    version,
+		Tokens:     tokens,
+		Persistent: persistentTokens,
+		Docker:     px,
+		APIPort:    cfg.apiPort,
+		CertDir:    cfg.dataDir,
 		HostIP: func() string {
 			if ip := store.HostIP(); ip != "" {
 				return ip
@@ -305,6 +337,7 @@ func serve() {
 		DenyLog:           px.DenyLog,
 		RecentConnections: px.RecentConnections,
 		Tokens:            tokens,
+		Persistent:        persistentTokens,
 		MCP:               mcp,
 		Logger:            logger,
 	}))
@@ -371,23 +404,16 @@ func fatalf(format string, a ...any) {
 
 // --- connect ---
 
-func connectCmd() {
+func connectCmd(formatFlag, hostIPFlag string) {
 	cfg, err := loadConfig()
 	if err != nil {
 		fatalf("%v", err)
 	}
-	fs := flag.NewFlagSet("connect", flag.ExitOnError)
-	format := fs.String("format", string(connect.FormatShell), "output format: shell, powershell, agent or all")
-	hostIP := fs.String("host-ip", "", "LAN IP to put in the command (overrides SANDBOX_HOST_IP)")
-	// FlagSet with ExitOnError prints and exits on bad flags; the error return
-	// is redundant here.
-	_ = fs.Parse(os.Args[2:])
-
-	f, err := connect.ParseFormat(*format)
+	f, err := connect.ParseFormat(formatFlag)
 	if err != nil {
 		fatalf("%v", err)
 	}
-	host := *hostIP
+	host := hostIPFlag
 	if host == "" {
 		host = cfg.hostIP
 	}
@@ -420,17 +446,12 @@ func connectCmd() {
 
 // --- rotate ---
 
-func rotateCmd() {
+func rotateCmd(hostIPFlag string) {
 	cfg, err := loadConfig()
 	if err != nil {
 		fatalf("%v", err)
 	}
-	fs := flag.NewFlagSet("rotate", flag.ExitOnError)
-	hostIP := fs.String("host-ip", "", "LAN IP for the new server cert (overrides SANDBOX_HOST_IP)")
-	// FlagSet with ExitOnError prints and exits on bad flags; the error return
-	// is redundant here.
-	_ = fs.Parse(os.Args[2:])
-	host := *hostIP
+	host := hostIPFlag
 	if host == "" {
 		host = cfg.hostIP
 	}
@@ -453,12 +474,12 @@ func rotateCmd() {
 
 // --- status ---
 
-func statusCmd() {
+func statusCmd(hostIPFlag string) {
 	cfg, err := loadConfig()
 	if err != nil {
 		fatalf("%v", err)
 	}
-	host := flagHostIP(os.Args[2:])
+	host := hostIPFlag
 	if host == "" {
 		host = cfg.hostIP
 	}
@@ -497,12 +518,4 @@ func statusCmd() {
 		fmt.Printf("NOTE: the server cert does not cover %q yet — run `sandboxd serve` with SANDBOX_HOST_IP=%s or `sandboxd rotate --host-ip=%s`.\n",
 			host, host, host)
 	}
-}
-
-func flagHostIP(args []string) string {
-	fs := flag.NewFlagSet("host-ip", flag.ContinueOnError)
-	hostIP := fs.String("host-ip", "", "")
-	fs.SetOutput(io.Discard)
-	_ = fs.Parse(args)
-	return *hostIP
 }
