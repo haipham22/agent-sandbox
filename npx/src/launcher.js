@@ -17,6 +17,7 @@ export const DEFAULTS = {
   enrollPort: 2377,
   mcpPort: 2378,
   uiPort: 8080,
+  uiBind: '127.0.0.1', // the owner page stays on this machine unless --allow-hosts says otherwise
   portRange: '29300-29399',
 };
 
@@ -32,20 +33,25 @@ function docker(args) {
 }
 
 /** The arguments of `docker run` for the sandbox (exported for tests). */
-export function runArgs({ image, name, hostIP, memory }) {
+export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind = DEFAULTS.uiBind }) {
   const d = DEFAULTS;
   const args = [
     'run', '--rm', '--name', name, '--privileged',
     '-p', `${d.apiPort}:${d.apiPort}`,
     '-p', `${d.enrollPort}:${d.enrollPort}`,
     '-p', `${d.mcpPort}:${d.mcpPort}`,
-    '-p', `127.0.0.1:${d.uiPort}:${d.uiPort}`, // the UI never leaves this machine
+    '-p', `${uiBind}:${d.uiPort}:${d.uiPort}`, // owner page stays local unless --allow-hosts
     '-p', `${d.portRange}:${d.portRange}`,
     // Named volumes: images and certificates survive between runs.
     '-v', `${name}-docker:/var/lib/docker`,
     '-v', `${name}-state:/var/lib/agent-sandbox`,
     '-e', `SANDBOX_HOST_IP=${hostIP}`,
   ];
+  // The container cannot see the host's interfaces: hand over the LAN IPs so
+  // the owner page offers them as one-click choices.
+  if (candidates.length) {
+    args.push('-e', `SANDBOX_HOST_IP_CANDIDATES=${candidates.map((c) => `${c.ip}=${c.name}`).join(',')}`);
+  }
   if (memory) args.push('--memory', memory);
   args.push(image);
   return args;
@@ -90,22 +96,24 @@ export function banner(info, { label } = {}) {
     `  agent-sandbox is running${who} — Ctrl+C stops it.`,
     '',
     `  Owner page (this machine only):  http://localhost:${DEFAULTS.uiPort}`,
-    `  MCP URL for the agent machine:   ${info.url}`,
     '',
-    '  On the agent machine, once (installs nothing):',
-    `    ${info.setup}`,
+    '  Send these two things to the person using the agent machine:',
     '',
-    '  Token for this session — paste it into the agent\'s chat (one-time, expires in 5 minutes):',
-    `    ${info.token}`,
+    '  1. Run once on the agent machine (installs nothing), then restart Claude Code:',
+    `       ${info.setup}`,
     '',
-    '  Next session:  npx -y @haipham22/agent-sandbox token',
+    '  2. Paste this token into the agent\'s chat (one-time, expires in 5 minutes):',
+    `       ${info.token}`,
+    '',
+    '  Token expired, or a new session? Click "Generate token" on the owner page,',
+    '  or run in ANOTHER terminal (keep this one open):  npx -y @haipham22/agent-sandbox token',
     '',
   ].join('\n');
 }
 
 /**
  * Starts the sandbox in the foreground. Resolves with the exit code.
- * @param {{image?: string, hostIP?: string, label?: string, memory?: string, verbose?: boolean, out?: NodeJS.WritableStream}} opts
+ * @param {{image?: string, hostIP?: string, label?: string, memory?: string, verbose?: boolean, allowHosts?: string, out?: NodeJS.WritableStream}} opts
  */
 export async function up(opts = {}) {
   const out = opts.out ?? process.stdout;
@@ -119,18 +127,23 @@ export async function up(opts = {}) {
   }
   if (state !== null) docker(['rm', '-f', name]); // leftover from a crash
 
+  const pick = pickHostIP(networkInterfaces());
   let hostIP = opts.hostIP;
   if (!hostIP) {
-    const pick = pickHostIP(networkInterfaces());
     if (!pick.ip) throw new LaunchError('no LAN IPv4 address found — pass one with --host-ip <ip>');
     hostIP = pick.ip;
     if (pick.candidates.length > 1) {
-      const others = pick.candidates.slice(1).map((c) => `${c.ip} (${c.name})`).join(', ');
-      out.write(`  Using LAN IP ${hostIP} (${pick.candidates[0].name}); other candidates: ${others}. Override with --host-ip.\n`);
+      out.write(`  Using LAN IP ${hostIP} (${pick.candidates[0].name}). This machine has ${pick.candidates.length} LAN IPs — if the agent machine is on another network, pick the right one on the owner page.\n`);
     }
   }
 
-  const child = spawn('docker', runArgs({ image: opts.image ?? DEFAULTS.image, name, hostIP, memory: opts.memory }),
+  const uiBind = opts.allowHosts ?? DEFAULTS.uiBind;
+  if (uiBind !== DEFAULTS.uiBind) {
+    out.write(`  --allow-hosts ${uiBind}: the owner page (no login!) is now reachable from ${uiBind} — every machine on the network can open it.\n`);
+  }
+  const dbgArgs = runArgs({ image: opts.image ?? DEFAULTS.image, name, hostIP, memory: opts.memory, candidates: pick.candidates, uiBind });
+  console.error('[dbg] spawn:', 'docker', dbgArgs.join(' '));
+  const child = spawn('docker', dbgArgs,
     { stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [child.stdout, child.stderr]) {
     createInterface({ input: stream }).on('line', (line) => {

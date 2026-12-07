@@ -60,7 +60,7 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 	mux.HandleFunc("/_ping", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "OK")
 	})
-	mux.HandleFunc("/containers/json", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, r *http.Request) {
 		rec.add("/containers/json?all=" + r.URL.Query().Get("all"))
 		write(w, `[{"Id":"a"},{"Id":"b"}]`)
 	})
@@ -74,9 +74,14 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 			`"Containers":[{"SizeRootFs":10},{"SizeRootFs":20},{"SizeRootFs":30}],`+
 			`"Volumes":[{"UsageData":{"Size":5}},{"UsageData":null},{}]}`)
 	})
-	mux.HandleFunc("/containers/prune", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /containers/{id}", func(w http.ResponseWriter, r *http.Request) {
+		rec.add("DELETE /containers/" + r.PathValue("id") + " force=" + r.URL.Query().Get("force"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /containers/prune", func(w http.ResponseWriter, r *http.Request) {
 		rec.add("/containers/prune")
-		write(w, `{"ContainersDeleted":2,"SpaceReclaimed":100}`)
+		// Everything was force-removed just before: nothing left to prune.
+		write(w, `{"ContainersDeleted":0,"SpaceReclaimed":100}`)
 	})
 	mux.HandleFunc("/networks/prune", func(w http.ResponseWriter, r *http.Request) {
 		rec.add("/networks/prune")
@@ -152,8 +157,71 @@ func (f *fixture) get(t *testing.T, path string) *httptest.ResponseRecorder {
 func (f *fixture) post(t *testing.T, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	if strings.HasPrefix(body, "{") {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	f.handler.ServeHTTP(w, req)
 	return w
+}
+
+func TestHostIPCandidatesPicker(t *testing.T) {
+	got := ParseHostIPCandidates(" 192.168.1.20=en0, bogus=x ,10.0.0.5=wlan0,")
+	if len(got) != 2 || got[0] != (HostIPCandidate{IP: "192.168.1.20", Interface: "en0"}) || got[1].IP != "10.0.0.5" {
+		t.Fatalf("ParseHostIPCandidates = %+v", got)
+	}
+
+	sock, _ := fakeDockerd(t)
+	store := pki.NewStore(filepath.Join(t.TempDir(), "pki"))
+	if err := store.Ensure("10.0.0.5"); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(Options{Name: "sandbox", HostIP: "10.0.0.5", Port: 2376, PortMin: 29300, PortMax: 29399,
+		Store: store, InnerSocket: sock, HostIPCandidates: got})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/hostips", nil))
+	body := w.Body.String()
+	for _, want := range []string{
+		`data-pick-ip="192.168.1.20" aria-pressed="false"`,
+		`data-pick-ip="10.0.0.5" aria-pressed="true"`,
+		"wlan0",
+		`data-current-ip="10.0.0.5"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("host-IP picker missing %q in:\n%s", want, body)
+		}
+	}
+	// With real LAN IPs at hand, the misleading host.docker.internal hint goes.
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if strings.Contains(w.Body.String(), "data-use-ip") {
+		t.Error("status must not offer the host.docker.internal hint when LAN IPs are known")
+	}
+}
+
+// TestHostIPFromThePageForm posts exactly what the page's htmx form sends
+// (form-encoded "ip=..."), not JSON.
+func TestHostIPFromThePageForm(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	req := httptest.NewRequest(http.MethodPost, "/api/hostip", strings.NewReader("ip=10.4.5.6"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("form post: status %d: %s", w.Code, w.Body.String())
+	}
+	if info, err := f.store.Status("10.4.5.6"); err != nil || !info.CoversHostIP {
+		t.Errorf("server cert must cover the IP saved from the form (err=%v)", err)
+	}
+	empty := httptest.NewRequest(http.MethodPost, "/api/hostip", strings.NewReader("ip="))
+	empty.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	f.handler.ServeHTTP(w, empty)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "pick an IP") {
+		t.Errorf("empty form: status %d %s", w.Code, w.Body.String())
+	}
 }
 
 // clientPEMs fetches the client material for comparisons across rotations.
@@ -399,8 +467,11 @@ func TestCleanPrunesEverything(t *testing.T) {
 	}
 
 	got := rec.got()
-	// Same order as `docker system prune -af --volumes`.
-	wantOrder := []string{"/containers/prune", "/networks/prune", "/images/prune", "/volumes/prune"}
+	// Every container — running ones included — is force-removed first (a
+	// bare system prune leaves running containers), then the prune sequence
+	// of `docker system prune -af --volumes`.
+	wantOrder := []string{"DELETE /containers/a force=1", "DELETE /containers/b force=1",
+		"/containers/prune", "/networks/prune", "/images/prune", "/volumes/prune"}
 	pos := 0
 	for _, want := range wantOrder {
 		found := false

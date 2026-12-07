@@ -7,11 +7,37 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// maxFailedConnects ends a session that keeps guessing tokens.
+const maxFailedConnects = 10
+
+// containerRef is what Docker accepts as a container name or id; anything
+// else (slashes, "..") is refused before it reaches a URL path.
+var containerRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+// badArgs explains a tool call whose arguments do not decode (wrong types),
+// instead of a misleading "x is required".
+func badArgs(err error) toolResult {
+	return fail("invalid arguments: %v", err)
+}
+
+// containerArg validates the container argument of a tool call.
+func containerArg(name string) (toolResult, bool) {
+	if name == "" {
+		return fail("container is required"), false
+	}
+	if !containerRef.MatchString(name) {
+		return fail("%q is not a container name or id (letters, digits, _ . - only)", name), false
+	}
+	return toolResult{}, true
+}
 
 // tool is one MCP tool. open tools work on a locked session (connect only).
 type tool struct {
@@ -115,7 +141,7 @@ func (s *Server) toolset() []tool {
 				"name":    str("Container name"),
 				"command": strs("Command and arguments (overrides the image CMD)"),
 				"env":     strMap("Environment variables"),
-				"ports":   strs("Published ports, e.g. [\"29300:80\", \"29301:53/udp\"]"),
+				"ports":   strs("Published ports, e.g. [\"29300:80\", \"29301:53/udp\"] or a range [\"29300-29310:3000-3010\"] (equal sizes, mapped in order)"),
 				"volumes": strs("Volumes, e.g. [\"data:/var/lib/data\"] (named) or sandbox paths"),
 				"network": str("Network to join"),
 				"workdir": str("Working directory"),
@@ -153,6 +179,16 @@ func (s *Server) toolset() []tool {
 				"build_args": strMap("Build arguments"),
 				"target":     str("Target stage"),
 			}, "tag")},
+		{name: "compose_up", run: s.composeUp,
+			description: "Deploy a compose project: send compose.yaml plus every file it needs (Dockerfiles, sources, .env) and it runs docker compose up -d --build --wait inside the sandbox. Build contexts and relative bind mounts resolve inside the sandbox. One project at a time; running it again replaces the project's services.",
+			schema: obj(map[string]any{
+				"project": str("Project name, lowercase (default: this session's label)"),
+				"compose": str("The compose.yaml content"),
+				"files":   strMap("Project files: path relative to the project → content (Dockerfile, sources, .env, …)"),
+			}, "compose")},
+		{name: "compose_down", run: s.composeDown,
+			description: "Stop and remove a compose project (containers, networks, volumes).",
+			schema:      obj(map[string]any{"project": str("Project name (default: this session's label)")})},
 		{name: "copy_to_container", run: s.toolCopy,
 			description: "Write files into a container (the target directory must exist), e.g. to ship source code. Up to 12 MB.",
 			schema: obj(map[string]any{
@@ -183,6 +219,12 @@ func (s *Server) toolConnect(_ context.Context, sess *session, raw json.RawMessa
 	_ = json.Unmarshal(raw, &a)
 	label, ok := s.opts.Tokens.Consume(strings.TrimSpace(a.Token))
 	if !ok {
+		var tooMany bool
+		s.sessions.update(sess, func(x *session) { x.failedConnects++; tooMany = x.failedConnects >= maxFailedConnects })
+		if tooMany {
+			s.sessions.remove(sess.id)
+			return fail("Too many wrong tokens: this session is closed. Reconnect the MCP server and paste a fresh token from the user.")
+		}
 		return fail("That token is invalid, expired (5 minutes) or already used. Ask the user for a fresh one: the sandbox page, or `npx -y @haipham22/agent-sandbox token` on the sandbox host.")
 	}
 	s.sessions.update(sess, func(x *session) { x.unlocked, x.label, x.authHint = true, label, "" })
@@ -265,28 +307,29 @@ func (s *Server) toolRunContainer(ctx context.Context, sess *session, raw json.R
 		Env                           map[string]string
 		Detach, Remove                *bool
 	}
-	if err := json.Unmarshal(raw, &a); err != nil || a.Image == "" {
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return badArgs(err)
+	}
+	// Fields this tool deliberately does not offer must not be smuggled in
+	// and silently dropped: the agent should know the sandbox said no.
+	var smuggled map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &smuggled)
+	for _, key := range []string{"privileged", "host_config", "cap_add", "capadd", "cap_drop", "devices",
+		"device_requests", "device_cgroup_rules", "security_opt", "sysctls", "cgroup_parent",
+		"runtime", "pid_mode", "ipc_mode", "uts_mode", "userns_mode", "cgroupns_mode", "gpus"} {
+		if _, present := smuggled[key]; present {
+			return fail("run_container does not support %q — the sandbox never grants host-level options; image + ports + env covers running apps", key)
+		}
+	}
+	if a.Image == "" {
 		return fail("run_container needs at least an image")
 	}
 	detach := a.Detach == nil || *a.Detach
 	remove := a.Remove != nil && *a.Remove
 
-	exposed := map[string]struct{}{}
-	bindings := map[string][]map[string]string{}
-	var hostPorts []string
-	for _, p := range a.Ports {
-		host, cont, ok := strings.Cut(strings.TrimSpace(p), ":")
-		if !ok {
-			host, cont = "", host
-		}
-		if !strings.Contains(cont, "/") {
-			cont += "/tcp"
-		}
-		exposed[cont] = struct{}{}
-		bindings[cont] = append(bindings[cont], map[string]string{"HostPort": host})
-		if host != "" {
-			hostPorts = append(hostPorts, host)
-		}
+	exposed, bindings, hostPorts, err := parsePortSpecs(a.Ports)
+	if err != nil {
+		return fail("%s", err)
 	}
 	env := make([]string, 0, len(a.Env))
 	for k, v := range a.Env {
@@ -347,8 +390,11 @@ func (s *Server) toolRunContainer(ctx context.Context, sess *session, raw json.R
 func (s *Server) simpleContainer(method, suffix, done string) func(context.Context, *session, json.RawMessage) toolResult {
 	return func(ctx context.Context, sess *session, raw json.RawMessage) toolResult {
 		var a struct{ Container string }
-		if err := json.Unmarshal(raw, &a); err != nil || a.Container == "" {
-			return fail("container is required")
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return badArgs(err)
+		}
+		if r, ok := containerArg(a.Container); !ok {
+			return r
 		}
 		res := s.docker(ctx, sess, method, "/containers/"+url.PathEscape(a.Container)+suffix, nil, nil, "", callTimeout)
 		if !res.ok() && res.status != http.StatusNotModified {
@@ -363,8 +409,11 @@ func (s *Server) toolRemoveContainer(ctx context.Context, sess *session, raw jso
 		Container string
 		Force     bool
 	}
-	if err := json.Unmarshal(raw, &a); err != nil || a.Container == "" {
-		return fail("container is required")
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return badArgs(err)
+	}
+	if r, ok := containerArg(a.Container); !ok {
+		return r
 	}
 	q := url.Values{}
 	if a.Force {
@@ -382,8 +431,11 @@ func (s *Server) toolLogs(ctx context.Context, sess *session, raw json.RawMessag
 		Container string
 		Tail      int
 	}
-	if err := json.Unmarshal(raw, &a); err != nil || a.Container == "" {
-		return fail("container is required")
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return badArgs(err)
+	}
+	if r, ok := containerArg(a.Container); !ok {
+		return r
 	}
 	if a.Tail <= 0 {
 		a.Tail = 200
@@ -406,8 +458,14 @@ func (s *Server) toolExec(ctx context.Context, sess *session, raw json.RawMessag
 		Command            []string
 		Env                map[string]string
 	}
-	if err := json.Unmarshal(raw, &a); err != nil || a.Container == "" || len(a.Command) == 0 {
-		return fail("container and command are required")
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return badArgs(err)
+	}
+	if r, ok := containerArg(a.Container); !ok {
+		return r
+	}
+	if len(a.Command) == 0 {
+		return fail("command is required, e.g. [\"sh\", \"-c\", \"ls\"]")
 	}
 	env := make([]string, 0, len(a.Env))
 	for k, v := range a.Env {
@@ -524,8 +582,14 @@ func (s *Server) toolCopy(ctx context.Context, sess *session, raw json.RawMessag
 		Container, Path string
 		Files           map[string]string
 	}
-	if err := json.Unmarshal(raw, &a); err != nil || a.Container == "" || a.Path == "" || len(a.Files) == 0 {
-		return fail("container, path and files are required")
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return badArgs(err)
+	}
+	if r, ok := containerArg(a.Container); !ok {
+		return r
+	}
+	if a.Path == "" || len(a.Files) == 0 {
+		return fail("path and files are required")
 	}
 	archive, err := tarFiles(a.Files)
 	if err != nil {
@@ -545,8 +609,14 @@ func (s *Server) toolDockerAPI(ctx context.Context, sess *session, raw json.RawM
 		Query        map[string]string
 		Body         json.RawMessage
 	}
-	if err := json.Unmarshal(raw, &a); err != nil || !strings.HasPrefix(a.Path, "/") {
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return badArgs(err)
+	}
+	if !strings.HasPrefix(a.Path, "/") {
 		return fail("path is required and must start with /")
+	}
+	if clean := path.Clean(a.Path); clean != a.Path {
+		return fail("use a clean API path: %q, not %q", clean, a.Path)
 	}
 	method := strings.ToUpper(a.Method)
 	if method == "" {
@@ -555,6 +625,19 @@ func (s *Server) toolDockerAPI(ctx context.Context, sess *session, raw json.RawM
 	q := url.Values{}
 	for k, v := range a.Query {
 		q.Set(k, v)
+	}
+	// Streaming endpoints never end on their own; a tool call must. Bound
+	// them to "what happened until now" instead of hanging for minutes.
+	endpoint := strings.TrimPrefix(policyPath(a.Path), "/")
+	switch {
+	case endpoint == "events" && q.Get("until") == "":
+		q.Set("until", strconv.FormatInt(time.Now().Unix(), 10))
+	case strings.HasSuffix(endpoint, "/stats") && q.Get("stream") == "":
+		q.Set("stream", "false")
+	case strings.HasSuffix(endpoint, "/logs") && (q.Get("follow") == "1" || q.Get("follow") == "true"):
+		return fail("follow=true never returns inside a tool call — use container_logs (or docker_api without follow) and poll")
+	case strings.HasSuffix(endpoint, "/attach"):
+		return fail("attach needs an interactive stream, which tool calls cannot hold — use exec or container_logs")
 	}
 	var body *bytes.Reader
 	if len(a.Body) > 0 && string(a.Body) != "null" {
@@ -571,7 +654,107 @@ func (s *Server) toolDockerAPI(ctx context.Context, sess *session, raw json.RawM
 	return out
 }
 
+// --- port specs ---
+
+// maxPortRange bounds how many ports one range may span.
+const maxPortRange = 128
+
+// parsePortSpecs turns "HOST:CONTAINER[/proto]" entries (singles or ranges,
+// e.g. "29300-29310:3000-3010") into the create-container body's ExposedPorts
+// and PortBindings, plus the host ports for the reply text. Equal-size ranges
+// map one to one; a single container port may bind a whole host range.
+func parsePortSpecs(specs []string) (map[string]struct{}, map[string][]map[string]string, []string, error) {
+	exposed := map[string]struct{}{}
+	bindings := map[string][]map[string]string{}
+	var hostPorts []string
+	for _, spec := range specs {
+		hostPart, contPart, ok := strings.Cut(strings.TrimSpace(spec), ":")
+		if !ok { // "8000" = expose container port 8000, publish nothing
+			hostPart, contPart = "", hostPart
+		}
+		proto := "/tcp"
+		if i := strings.LastIndex(contPart, "/"); i >= 0 {
+			proto = contPart[i:]
+			contPart = contPart[:i]
+		}
+		hosts, err := expandPorts(hostPart)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("host side of %q: %w", spec, err)
+		}
+		containers, err := expandPorts(contPart)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("container side of %q: %w", spec, err)
+		}
+		switch {
+		case len(hosts) > 0 && len(containers) == len(hosts):
+			for i, cp := range containers {
+				key := cp + proto
+				exposed[key] = struct{}{}
+				bindings[key] = append(bindings[key], map[string]string{"HostPort": hosts[i]})
+				hostPorts = append(hostPorts, hosts[i])
+			}
+		case len(containers) == 1 && len(hosts) > 0:
+			key := containers[0] + proto
+			exposed[key] = struct{}{}
+			bindings[key] = append(bindings[key], map[string]string{"HostPort": hostPart})
+			hostPorts = append(hostPorts, hosts...)
+		case len(hosts) == 0:
+			for _, cp := range containers {
+				exposed[cp+proto] = struct{}{}
+			}
+		default:
+			return nil, nil, nil, fmt.Errorf("port spec %q: %d host ports but %d container ports — use equal ranges",
+				spec, len(hosts), len(containers))
+		}
+	}
+	return exposed, bindings, hostPorts, nil
+}
+
+// expandPorts enumerates "a" as ["a"] and "a-b" as [a, a+1, …, b]; ports keep
+// their string form.
+func expandPorts(s string) ([]string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	loStr, hiStr, ranged := strings.Cut(s, "-")
+	lo, err := strconv.Atoi(loStr)
+	if err != nil {
+		return nil, fmt.Errorf("%q is not a port or port range", s)
+	}
+	hi := lo
+	if ranged {
+		if hi, err = strconv.Atoi(hiStr); err != nil {
+			return nil, fmt.Errorf("%q is not a port or port range", s)
+		}
+	}
+	if lo < 1 || hi > 65535 || lo > hi {
+		return nil, fmt.Errorf("%q is not a valid port range", s)
+	}
+	if hi-lo+1 > maxPortRange {
+		return nil, fmt.Errorf("ranges span at most %d ports", maxPortRange)
+	}
+	out := make([]string, 0, hi-lo+1)
+	for p := lo; p <= hi; p++ {
+		out = append(out, strconv.Itoa(p))
+	}
+	return out, nil
+}
+
 // --- small helpers ---
+
+// policyPath drops an API version prefix (/v1.51/...) so endpoint checks see
+// the bare path.
+func policyPath(p string) string {
+	if rest, ok := strings.CutPrefix(p, "/v"); ok {
+		if i := strings.IndexByte(rest, '/'); i > 0 {
+			if _, err := strconv.ParseFloat(rest[:i], 64); err == nil {
+				return rest[i:]
+			}
+		}
+	}
+	return p
+}
 
 func shortID(id string) string {
 	if len(id) > 12 {

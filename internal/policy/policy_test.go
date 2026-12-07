@@ -377,3 +377,34 @@ func TestNormalizePath(t *testing.T) {
 		}
 	}
 }
+
+// Regression from dogfood wave 2: a bind of / carries the sandbox's whole
+// filesystem, including /var/lib/agent-sandbox with the CA private key — the
+// single-entry version slipped past every per-path rule.
+func TestRootBindRefused(t *testing.T) {
+	cfg := DefaultConfig()
+	// Every spelling of the sandbox root carries /var/lib/agent-sandbox with
+	// the CA private key — the per-path rules alone missed the plain "/".
+	for _, tc := range []struct {
+		name, source string
+	}{
+		{"root bind", "/"},
+		{"root dot", "/."},
+		{"bind of /run still refused", "/run"},
+		{"bind of agent-sandbox state still refused", "/var/lib/agent-sandbox"},
+	} {
+		body := []byte(`{"Image":"alpine:3","HostConfig":{"Binds":["` + tc.source + `:/host"]}}`)
+		if d := cfg.Check("POST", "/containers/create", nil, body); !d.Deny {
+			t.Errorf("%s: bind of %q was allowed", tc.name, tc.source)
+		}
+		body = []byte(`{"Image":"alpine:3","HostConfig":{"Mounts":[{"Type":"bind","Source":"` + tc.source + `","Target":"/host"}]}}`)
+		if d := cfg.Check("POST", "/containers/create", nil, body); !d.Deny {
+			t.Errorf("%s: mount of %q was allowed", tc.name, tc.source)
+		}
+	}
+	// A genuine project path stays allowed.
+	body := []byte(`{"Image":"alpine:3","HostConfig":{"Binds":["/home/proj:/work"]}}`)
+	if d := cfg.Check("POST", "/containers/create", nil, body); d.Deny {
+		t.Errorf("ordinary bind refused: %s", d.Reason)
+	}
+}

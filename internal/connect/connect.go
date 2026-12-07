@@ -224,9 +224,9 @@ const (
 	promptRules = `# 3. Publish ports only inside the allowed range %[4]s. An app you publish on host port P is
 #    reachable by everyone on the network at http://%[2]s:P.
 # 4. Bind mounts only see files inside the sandbox, never the host machine's files.
-# 5. If the daemon refuses a request it answers 403 with a JSON body
-#    {"message": "agent-sandbox: <reason> — <fix>"}. Read the reason and adjust the command;
-#    do not try to work around the sandbox's rules.
+# 5. When the sandbox refuses a request, the error says why and how to fix it
+#    ("agent-sandbox: <reason> — <fix>"). Read it and adjust; do not try to work around
+#    the sandbox's rules.
 # 6. This daemon is meant for you alone. %[5]s
 #
 %[6]s`
@@ -254,8 +254,10 @@ const (
 
 	setupMCP = `# 1. Call the "connect" tool of the "%[1]s" MCP server with the token at the bottom, NOW: it is
 #    one-time and expires in 5 minutes. The session it unlocks ends with this agent session;
-#    the next session needs a fresh token. If there is no "%[1]s" MCP server yet, the user
-#    registers it once on this machine — nothing else is installed or written:
+#    the next session needs a fresh token. If there is no "%[1]s" MCP server yet, register it
+#    once on this machine (nothing else is installed or written), then restart Claude Code
+#    (or reload MCP servers with /mcp) so the tools appear — and ask for a fresh token if
+#    this one expired meanwhile:
 #      claude mcp add --transport http %[1]s %[7]s
 # 2. Use the "%[1]s" MCP server's tools for everything Docker (run_container, exec,
 #    container_logs, build_image, copy_to_container, docker_api, ...).

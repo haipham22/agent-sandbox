@@ -111,7 +111,9 @@ func (s *Store) Ensure(hostIP string) error {
 		return nil
 	case err == nil:
 		// The authority and client cert are fine; only the server cert lacks
-		// the host IP in its SANs.
+		// the host IP in its SANs. Set the loaded bundle first: reissue
+		// builds on it (and used to nil-deref on the very first call).
+		s.set(b)
 		return s.reissueServerLocked(hostIP)
 	default:
 		// Missing or corrupt files: start from a fresh authority.

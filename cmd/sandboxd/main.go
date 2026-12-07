@@ -274,6 +274,8 @@ func serve() {
 		Version: version,
 		Tokens:  tokens,
 		Docker:  px,
+		APIPort: cfg.apiPort,
+		CertDir: cfg.dataDir,
 		HostIP: func() string {
 			if ip := store.HostIP(); ip != "" {
 				return ip
@@ -292,6 +294,7 @@ func serve() {
 	serveHTTP(m, logger, "web UI", cfg.uiPort, nil, ui.Handler(ui.Options{
 		Name:              cfg.name,
 		HostIP:            cfg.hostIP,
+		HostIPCandidates:  ui.ParseHostIPCandidates(os.Getenv("SANDBOX_HOST_IP_CANDIDATES")),
 		Port:              cfg.apiPort,
 		EnrollPort:        cfg.enrollPort,
 		MCPPort:           cfg.mcpPort,

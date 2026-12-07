@@ -31,6 +31,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -82,6 +83,11 @@ type Options struct {
 	// MCPPort is the port of the MCP server the agent machine plugs in.
 	MCPPort int
 
+	// HostIPCandidates are the LAN IPs the host is connected on (detected by
+	// the launcher on the host — the container cannot see them), offered as
+	// one-click choices next to the host-IP field.
+	HostIPCandidates []HostIPCandidate
+
 	// MCP ends every MCP session on revoke. Nil when the MCP server is off.
 	MCP interface{ RevokeAll() }
 
@@ -89,12 +95,39 @@ type Options struct {
 	Logger *zap.SugaredLogger
 }
 
+// HostIPCandidate is one LAN address of the host and the interface it is on.
+type HostIPCandidate struct {
+	IP        string
+	Interface string
+}
+
+// ParseHostIPCandidates reads "ip=interface,ip=interface" (as the launcher
+// writes SANDBOX_HOST_IP_CANDIDATES); invalid IPs are dropped.
+func ParseHostIPCandidates(s string) []HostIPCandidate {
+	var out []HostIPCandidate
+	for _, part := range strings.Split(s, ",") {
+		ip, iface, _ := strings.Cut(strings.TrimSpace(part), "=")
+		if parsed := net.ParseIP(strings.TrimSpace(ip)); parsed != nil {
+			out = append(out, HostIPCandidate{IP: parsed.String(), Interface: strings.TrimSpace(iface)})
+		}
+	}
+	return out
+}
+
+// hostIPChoice is one button of the host-IP picker.
+type hostIPChoice struct {
+	IP        string
+	Interface string
+	Current   bool
+}
+
 // handler serves the static page and the fragment endpoints.
 type handler struct {
-	opts   Options
-	tpl    *template.Template
-	ip     atomic.Pointer[string]
-	docker *dockerClient
+	opts    Options
+	tpl     *template.Template
+	ip      atomic.Pointer[string]
+	docker  *dockerClient
+	cleanMu sync.Mutex // prunes are not concurrency-safe: one at a time
 }
 
 // Handler builds the UI handler.
@@ -126,6 +159,7 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("POST /api/clean", h.clean)
 	mux.HandleFunc("GET /api/denylog", h.denylog)
 	mux.HandleFunc("GET /api/connections", h.connections)
+	mux.HandleFunc("GET /api/hostips", h.hostIPChoices)
 	// app.js and the vendored libraries live under /static/; anything else is
 	// a 404.
 	mux.Handle("/static/", http.StripPrefix("/static/",
@@ -287,7 +321,7 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 		DiskVolumes:    fmtBytes(st.Usage.VolumeBytes),
 		Denied:         denied,
 		IPMismatch:     !info.CoversHostIP && ip != "",
-		SuggestedIP:    suggestHostIP(r.Context()),
+		SuggestedIP:    h.suggestion(r.Context()),
 	}
 	h.render(w, http.StatusOK, "status", view)
 }
@@ -359,7 +393,11 @@ func (h *handler) connectToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "cannot mint an enrollment token")
 		return
 	}
-	h.opts.Logger.Infow("minted a one-time token", "format", string(format), "label", label)
+	if label != "" {
+		h.opts.Logger.Infow("minted a one-time token", "format", string(format), "label", label)
+	} else {
+		h.opts.Logger.Infow("minted a one-time token", "format", string(format))
+	}
 	ca, _, _, err := h.opts.Store.ClientPEMs()
 	if err != nil {
 		h.opts.Logger.Errorw("read CA certificate", "error", err)
@@ -442,15 +480,30 @@ func sanitizeLabel(raw string) (string, error) {
 // client certificates keep working. The answer is a message fragment plus an
 // out-of-band status refresh.
 func (h *handler) hostIP(w http.ResponseWriter, r *http.Request) {
-	type hostIPBody struct {
-		IP string `json:"ip"`
+	// The page's form posts form-encoded (htmx); scripts may send JSON.
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var raw string
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		var body struct {
+			IP string `json:"ip"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, `send {"ip": "1.2.3.4"} as JSON`)
+			return
+		}
+		raw = body.IP
+	} else {
+		if err := r.ParseForm(); err != nil {
+			fail(w, http.StatusBadRequest, "unreadable form")
+			return
+		}
+		raw = r.PostFormValue("ip")
 	}
-	var body hostIPBody
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
-		fail(w, http.StatusBadRequest, `send {"ip": "1.2.3.4"} as JSON`)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		fail(w, http.StatusBadRequest, "enter or pick an IP address")
 		return
 	}
-	raw := strings.TrimSpace(body.IP)
 	parsed := net.ParseIP(raw)
 	if parsed == nil {
 		fail(w, http.StatusBadRequest, strconv.Quote(raw)+" is not a valid IP address")
@@ -509,6 +562,12 @@ func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
 // `docker system prune -af --volumes`. It never touches the sandbox's own
 // state (/var/lib/agent-sandbox) or the host machine.
 func (h *handler) clean(w http.ResponseWriter, r *http.Request) {
+	if !h.cleanMu.TryLock() {
+		fail(w, http.StatusConflict,
+			"a cleanup is already running — give it a moment, the status card updates when it finishes")
+		return
+	}
+	defer h.cleanMu.Unlock()
 	res, err := h.docker.prune(r.Context())
 	if err != nil {
 		h.opts.Logger.Errorw("prune sandbox", "error", err)
@@ -601,6 +660,33 @@ func (h *handler) statusViewFor() statusView {
 
 func (h *handler) hostIPValue() string {
 	return *h.ip.Load()
+}
+
+// hostIPChoices renders the one-click host-IP buttons: every LAN IP the
+// launcher detected, plus the IP in use if the owner typed a custom one. The
+// one in use is marked; the page fills the field with it.
+func (h *handler) hostIPChoices(w http.ResponseWriter, _ *http.Request) {
+	current := h.hostIPValue()
+	var choices []hostIPChoice
+	seen := false
+	for _, c := range h.opts.HostIPCandidates {
+		choices = append(choices, hostIPChoice{IP: c.IP, Interface: c.Interface, Current: c.IP == current})
+		seen = seen || c.IP == current
+	}
+	if current != "" && !seen {
+		choices = append(choices, hostIPChoice{IP: current, Current: true})
+	}
+	h.render(w, http.StatusOK, "hostips", map[string]any{"Choices": choices, "Current": current})
+}
+
+// suggestion is the host.docker.internal hint, shown only when the launcher
+// did not hand over the host's real LAN IPs: that gateway address is the
+// container's view and usually unreachable from other machines.
+func (h *handler) suggestion(ctx context.Context) string {
+	if len(h.opts.HostIPCandidates) > 0 {
+		return ""
+	}
+	return suggestHostIP(ctx)
 }
 
 // suggestHostIP asks the container's resolver for host.docker.internal: on

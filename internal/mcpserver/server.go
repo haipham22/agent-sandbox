@@ -53,6 +53,11 @@ type Options struct {
 	Docker http.Handler
 	// HostIP returns the LAN IP published apps are reachable at.
 	HostIP func() string
+	// APIPort is the mTLS policy proxy port (compose is run inside the
+	// container against it, with the sandbox's own client certificate).
+	APIPort int
+	// CertDir holds the sandbox's ca/client pem files for compose.
+	CertDir string
 	// PortMin/PortMax is the host port range containers may publish.
 	PortMin, PortMax int
 	// IdleTTL and MaxTTL default to DefaultIdleTTL and DefaultMaxTTL.

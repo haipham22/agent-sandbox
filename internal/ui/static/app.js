@@ -123,13 +123,29 @@ document.addEventListener('alpine:init', () => {
    the agent prompt. Both carry the same one-time token. Nothing generated yet
    means nothing to copy. */
 async function copyCmd() {
-  const el = document.querySelector('#connect-out [data-cmd]');
+  const el = await generated('[data-cmd]');
   return el ? copyText(el.textContent) : false;
 }
 
 async function copyPrompt() {
-  const el = document.querySelector('#connect-out [data-prompt]');
+  const el = await generated('[data-prompt]');
   return el ? copyText(el.value) : false;
+}
+
+/* Copying before generating used to say "could not copy": generate first,
+   then copy what came back — one click instead of an error. */
+async function generated(selector) {
+  const find = () => document.querySelector('#connect-out ' + selector);
+  const btn = document.getElementById('gen-btn');
+  if (!find() && btn?.disabled) {
+    // A generate is in flight: wait for it to land (or be discarded on a
+    // mid-flight pill switch), then fall through to a fresh one if needed.
+    await new Promise((resolve) => {
+      const iv = setInterval(() => { if (!btn?.disabled) { clearInterval(iv); resolve(); } }, 100);
+    });
+  }
+  if (!find()) await generate();
+  return find();
 }
 
 async function copyText(text) {
@@ -186,6 +202,22 @@ document.body.addEventListener('click', (e) => {
   if (btn) document.getElementById('ip-input').value = btn.getAttribute('data-use-ip');
 });
 
+/* Host-IP picker: one click picks a LAN IP and saves it (no typing). */
+document.body.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-pick-ip]');
+  if (!btn || btn.getAttribute('aria-pressed') === 'true') return;
+  document.getElementById('ip-input').value = btn.getAttribute('data-pick-ip');
+  document.getElementById('ip-form').requestSubmit();
+});
+
+/* Prefill the custom field with the IP in use, unless the owner is typing. */
+document.body.addEventListener('htmx:afterSettle', (e) => {
+  if (e.detail.target?.id !== 'ip-choices') return;
+  const current = e.detail.target.querySelector('[data-current-ip]')?.getAttribute('data-current-ip');
+  const input = document.getElementById('ip-input');
+  if (current && input && document.activeElement !== input) input.value = current;
+});
+
 /* --- connect: type selector + generate --- */
 
 let currentFormat = 'mcp';
@@ -194,7 +226,7 @@ let currentFormat = 'mcp';
 function resetConnectPane() {
   const pane = document.getElementById('connect-out');
   if (!pane) return;
-  pane.innerHTML = '<span class="text-slate-400" data-i18n="connect.empty"></span>';
+  pane.innerHTML = '<span class="text-slate-500" data-i18n="connect.empty"></span>';
   fillText(pane);
 }
 
@@ -209,21 +241,37 @@ document.body.addEventListener('click', (e) => {
     b.setAttribute('aria-selected', b.dataset.conn === currentFormat ? 'true' : 'false');
   }
   // MCP hands out a token to paste; the docker CLI types a command to run.
-  const copyBtn = document.getElementById('copy-btn');
-  if (copyBtn) {
-    copyBtn.dataset.i18n = currentFormat === 'mcp' ? 'connect.copyToken' : 'connect.copyCmd';
-    copyBtn.textContent = t(copyBtn.dataset.i18n);
+  const mcp = currentFormat === 'mcp';
+  for (const [id, key] of [['copy-btn', mcp ? 'connect.copyToken' : 'connect.copyCmd'],
+                           ['gen-btn', mcp ? 'connect.generate' : 'connect.generateCmd']]) {
+    const el = document.getElementById(id);
+    if (el) { el.dataset.i18n = key; el.textContent = t(key); }
   }
   resetConnectPane();
 });
 
 /* Generate: exactly one request, hence exactly one single-use token. */
-document.body.addEventListener('click', async (e) => {
-  const btn = e.target.closest('#gen-btn');
+document.body.addEventListener('click', (e) => {
+  if (e.target.closest('#gen-btn')) generate();
+});
+
+/* One error look for the output pane, whether the server refused or the
+   network failed. */
+function showPaneError(pane, msg) {
+  pane.innerHTML = '';
+  const span = document.createElement('span');
+  span.className = 'text-red-600 dark:text-red-400';
+  span.textContent = msg;
+  pane.appendChild(span);
+}
+
+async function generate() {
+  const btn = document.getElementById('gen-btn');
   if (!btn || btn.disabled) return;
   const pane = document.getElementById('connect-out');
   const labelEl = document.getElementById('label-input');
-  const params = new URLSearchParams({ format: currentFormat });
+  const reqFormat = currentFormat; // the pill may change while this is in flight
+  const params = new URLSearchParams({ format: reqFormat });
   const label = labelEl ? labelEl.value.trim() : '';
   if (label) params.set('label', label);
   btn.disabled = true;
@@ -231,25 +279,25 @@ document.body.addEventListener('click', async (e) => {
   try {
     const res = await fetch('/api/connect/token?' + params, { method: 'POST' });
     const body = await res.text();
+    if (reqFormat !== currentFormat) {
+      resetConnectPane(); // the answer belongs to a pill the user already left
+      return;
+    }
     if (res.ok) {
       pane.innerHTML = body;
     } else {
       let msg = t('error.generic');
       try { msg = JSON.parse(body).message || msg; } catch (err) { /* non-JSON */ }
-      pane.innerHTML = '';
-      const span = document.createElement('span');
-      span.className = 'text-red-600 dark:text-red-400';
-      span.textContent = msg;
-      pane.appendChild(span);
+      showPaneError(pane, msg);
     }
   } catch (err) {
-    pane.textContent = t('error.generic');
+    showPaneError(pane, t('error.generic')); // offline / sandbox stopped
   } finally {
     btn.disabled = false;
-    btn.textContent = t('connect.generate');
+    btn.textContent = t(btn.dataset.i18n || 'connect.generate');
     fillText(pane);
   }
-});
+}
 
 /* After a revoke or a host-IP change every command on screen is stale: clear
    it instead of silently minting a fresh token. */

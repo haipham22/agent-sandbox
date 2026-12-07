@@ -11,6 +11,8 @@
 export function formatLogLine(line, verbose) {
   const trimmed = line.trim();
   if (!trimmed) return null;
+  // A crash is never hidden, verbose or not.
+  if (/^(panic:|goroutine \d+|\[signal )/.test(trimmed)) return trimmed;
   // The docker CLI's own output — errors (a port already in use, a missing
   // image) and first-run pull progress — is always worth showing.
   if (/^docker: /.test(trimmed) || /^(Unable to find image|Status: |Digest: )/.test(trimmed) || /: Pulling from /.test(trimmed)) {

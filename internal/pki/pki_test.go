@@ -379,3 +379,29 @@ func TestAtomicWriteNoPartialFiles(t *testing.T) {
 		t.Errorf("temp files left behind: %v", entries)
 	}
 }
+
+// Regression from dogfood wave 2: a fresh sandboxd process loading a cert
+// set whose server cert lacks the new host IP hit reissueServerLocked before
+// any bundle had ever been set — nil deref, sandboxd exited 2 with the trace
+// hidden by the launcher's log filter. Ensure must set the loaded bundle
+// before reissuing.
+func TestEnsureReissueOnFreshProcess(t *testing.T) {
+	dir := t.TempDir()
+	first := NewStore(dir)
+	if err := first.Ensure(""); err != nil { // localhost-only server cert
+		t.Fatalf("Ensure without IP: %v", err)
+	}
+	second := NewStore(dir) // the next container start: brand-new process
+	if err := second.Ensure("192.168.110.24"); err != nil {
+		t.Fatalf("Ensure with LAN IP on a fresh process: %v", err)
+	}
+	info, err := second.Status("192.168.110.24")
+	if err != nil || !info.CoversHostIP {
+		t.Errorf("server cert must cover the LAN IP after reissue (err=%v)", err)
+	}
+	// The client certificate survives the reissue.
+	_, cert, _, _ := second.ClientPEMs()
+	if len(cert) == 0 {
+		t.Error("client cert missing after reissue")
+	}
+}

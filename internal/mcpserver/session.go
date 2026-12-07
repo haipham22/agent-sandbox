@@ -21,15 +21,23 @@ type session struct {
 	// authHint explains why an Authorization header did not unlock the
 	// session (stale token in .mcp.json), surfaced by the next tool call.
 	authHint string
+	// failedConnects counts wrong tokens; too many ends the session.
+	failedConnects int
 }
 
-// cn is the identity Docker calls of this session carry in the logs.
+// cn is the identity Docker calls of this session carry in the logs: the
+// project label when the token had one, else a short session id, so two
+// agents never collapse into one row of the owner's connection list.
 func (s *session) cn() string {
 	if s.label == "" {
-		return "mcp"
+		return "mcp-" + s.id[:6]
 	}
 	return "mcp-" + s.label
 }
+
+// maxLockedSessions bounds sessions that never presented a token, so a LAN
+// stranger looping on initialize cannot grow memory without limit.
+const maxLockedSessions = 64
 
 type sessionStore struct {
 	mu      sync.Mutex
@@ -53,8 +61,30 @@ func (st *sessionStore) create(remote string) (*session, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.pruneLocked(now)
+	st.evictLockedLocked()
 	st.byID[s.id] = s
 	return s, nil
+}
+
+// evictLockedLocked drops the oldest never-unlocked sessions beyond the cap.
+func (st *sessionStore) evictLockedLocked() {
+	for {
+		var oldest *session
+		n := 0
+		for _, s := range st.byID {
+			if s.unlocked {
+				continue
+			}
+			n++
+			if oldest == nil || s.created.Before(oldest.created) {
+				oldest = s
+			}
+		}
+		if n < maxLockedSessions || oldest == nil {
+			return
+		}
+		delete(st.byID, oldest.id)
+	}
 }
 
 // get returns a live session and refreshes its idle timer; nil when the id is

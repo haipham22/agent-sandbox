@@ -153,21 +153,34 @@ type pruneResult struct {
 	VolumeBytes       int64
 }
 
-// prune removes everything inside the sandbox, in the same order as
-// `docker system prune -af --volumes`: containers, then networks, then all
-// unused images (dangling=false), then volumes. Long deadline: pruning a
-// well-used sandbox can take a while.
+// prune removes everything inside the sandbox — what the owner's "clean"
+// promises. `docker system prune` alone leaves running containers (and the
+// images and volumes they use) in place, so every container is force-removed
+// first; then containers, networks, all unused images (dangling=false) and
+// volumes are pruned. Long deadline: cleaning a well-used sandbox takes a
+// while.
 func (c *dockerClient) prune(ctx context.Context) (*pruneResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
 	var res pruneResult
 
+	var all []struct{ ID string }
+	if err := c.getJSON(ctx, "/containers/json?all=1", &all); err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	for _, ct := range all {
+		if err := c.delete(ctx, "/containers/"+url.PathEscape(ct.ID)+"?force=1&v=1"); err != nil {
+			return nil, fmt.Errorf("remove container %s: %w", ct.ID, err)
+		}
+		res.ContainersDeleted++
+	}
+
 	var cp containerPruneResp
 	if err := c.postJSON(ctx, "/containers/prune", &cp); err != nil {
 		return nil, fmt.Errorf("containers/prune: %w", err)
 	}
-	res.ContainersDeleted = cp.ContainersDeleted
+	res.ContainersDeleted += cp.ContainersDeleted
 	res.ContainerBytes = cp.SpaceReclaimed
 
 	var np networkPruneResp
@@ -224,6 +237,24 @@ func (c *dockerClient) getJSON(ctx context.Context, path string, v any) error {
 		return fmt.Errorf("GET %s: status %d", path, resp.StatusCode)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(v)
+}
+
+// delete issues a DELETE; 404 counts as done (already gone).
+func (c *dockerClient) delete(ctx context.Context, path string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "http://docker"+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("DELETE %s: status %d: %s", path, resp.StatusCode, body)
+	}
+	return nil
 }
 
 func (c *dockerClient) postJSON(ctx context.Context, path string, v any) error {

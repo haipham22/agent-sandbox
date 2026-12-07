@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -24,7 +25,10 @@ var systemAllowed = map[string]bool{
 // /run and /var/run are blocked whole: inside the sandbox /var/run is a
 // symlink to /run, and /run/inner holds the inner dockerd socket — mounting
 // either parent would expose the socket and bypass the policy proxy entirely.
+// The root itself is blocked too: a bind of / carries the sandbox's whole
+// filesystem, including the certificate store with the CA private key.
 var forbiddenSources = []string{
+	"/",
 	"/run",
 	"/var/run",
 	"/var/lib/docker",
@@ -232,6 +236,7 @@ func checkSource(spec string) Decision {
 	if i := strings.IndexByte(src, ':'); i >= 0 {
 		src = src[:i]
 	}
+	src = filepath.Clean(src)
 	src = strings.TrimPrefix(src, "private=") // labelled volumes like "private=src:dst"
 	for _, bad := range forbiddenSources {
 		if src == bad || strings.HasPrefix(src, bad+"/") {

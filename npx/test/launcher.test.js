@@ -37,11 +37,19 @@ test('runArgs publishes the UI on localhost only and keeps state in named volume
   assert.equal(args.at(-1), 'agent-sandbox:dev');
   assert.ok(!args.includes('--memory'));
   assert.ok(runArgs({ image: 'i', name: 'n', hostIP: 'x', memory: '6g' }).includes('6g'));
+  assert.ok(!args.some((a) => a.startsWith('SANDBOX_HOST_IP_CANDIDATES=')), 'no candidates, no env');
+  const withIPs = runArgs({ image: 'i', name: 'n', hostIP: '10.0.0.2', candidates: [{ ip: '10.0.0.2', name: 'en0' }, { ip: '10.1.0.9', name: 'wlan0' }] });
+  assert.ok(withIPs.includes('SANDBOX_HOST_IP_CANDIDATES=10.0.0.2=en0,10.1.0.9=wlan0'));
 });
 
 test('formatLogLine shows sandboxd events and denies, hides noise unless verbose', () => {
   const event = JSON.stringify({ time: '2026-12-07T09:00:01.5Z', level: 'INFO', msg: 'listening', listener: 'MCP (HTTP)', port: 2378 });
   assert.equal(formatLogLine(event, false), '09:00:01 INFO  listening listener=MCP (HTTP) port=2378');
+
+  // A crash is never hidden, verbose or not.
+  assert.match(formatLogLine('panic: runtime error: invalid memory address', false), /^panic:/);
+  assert.match(formatLogLine('goroutine 1 [running]:', false), /^goroutine/);
+  assert.match(formatLogLine('[signal SIGSEGV: segmentation violation]', false), /\[signal/);
 
   const allow = JSON.stringify({ time: '2026-12-07T09:00:02Z', level: 'INFO', msg: 'api request', decision: 'allow', method: 'GET', path: '/v1/x' });
   assert.equal(formatLogLine(allow, false), null);

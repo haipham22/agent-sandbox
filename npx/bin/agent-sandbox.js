@@ -17,6 +17,8 @@ Options:
   --label <name>     project label for the token (letters, digits, dashes)
   --image <ref>      sandbox image (default ghcr.io/haipham22/agent-sandbox:latest)
   --memory <size>    memory limit for the sandbox, e.g. 6g
+  --allow-hosts <ip> publish the owner page on this address instead of 127.0.0.1
+                     (e.g. 0.0.0.0 = every LAN machine can open it — it has no login)
   --verbose          show every log line, including dockerd and allowed requests
   --shell            token: print a docker context command for macOS/Linux instead
   --powershell       token: print a docker context command for Windows instead
@@ -33,6 +35,7 @@ async function main() {
       'host-ip': { type: 'string' },
       label: { type: 'string' },
       image: { type: 'string' },
+      'allow-hosts': { type: 'string' },
       memory: { type: 'string' },
       verbose: { type: 'boolean' },
       shell: { type: 'boolean' },
@@ -46,7 +49,7 @@ async function main() {
     return 0;
   }
   if (cmd === 'up') {
-    return up({ hostIP: values['host-ip'], label: values.label, image: values.image, memory: values.memory, verbose: values.verbose });
+    return up({ hostIP: values['host-ip'], label: values.label, image: values.image, memory: values.memory, verbose: values.verbose, allowHosts: values['allow-hosts'] });
   }
   if (cmd === 'token') {
     const format = values.shell ? 'shell' : values.powershell ? 'powershell' : 'mcp';

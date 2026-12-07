@@ -5,27 +5,27 @@
 */}}
 {{define "status"}}<dl class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 m-0">
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.daemon">daemon</dt>
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.daemon">daemon</dt>
     <dd id="st-daemon" class="mt-0.5 text-lg font-semibold tabular-nums {{if .DockerdUp}}text-emerald-600 dark:text-emerald-400{{else}}text-red-600 dark:text-red-400{{end}}" data-msg-key="{{if .DockerdUp}}status.up{{else}}status.down{{end}}"></dd>
   </div>
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.hostip">host ip</dt>
-    <dd id="st-hostip" class="mt-0.5 text-lg font-semibold font-mono text-sm break-all">{{if .HostIP}}{{.HostIP}}{{else}}&mdash;{{end}}</dd>
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.hostip">host ip</dt>
+    <dd id="st-hostip" class="mt-0.5 text-base font-semibold font-mono break-all">{{if .HostIP}}{{.HostIP}}{{else}}&mdash;{{end}}</dd>
   </div>
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.containers">containers</dt>
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.containers">containers</dt>
     <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{.Containers}}</dd>
   </div>
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.images">images</dt>
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.images">images</dt>
     <dd class="mt-0.5 text-lg font-semibold tabular-nums">{{.Images}}</dd>
   </div>
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.disk">disk</dt>
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.disk">disk</dt>
     <dd class="mt-0.5 text-lg font-semibold tabular-nums" title="images {{.DiskImages}} &middot; containers {{.DiskContainers}} &middot; volumes {{.DiskVolumes}}">{{.DiskTotal}}</dd>
   </div>
   <div class="rounded-lg bg-slate-100 dark:bg-slate-700/50 px-3 py-2.5">
-    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400" data-i18n="status.denied">denied</dt>
+    <dt class="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400" data-i18n="status.denied">denied</dt>
     <dd id="st-denied" class="mt-0.5 text-lg font-semibold tabular-nums">{{.Denied}}</dd>
   </div>
 </dl>
@@ -38,6 +38,11 @@
 {{define "oobStatus"}}<div hx-swap-oob="innerHTML:#status-body">{{template "status" .}}</div>{{end}}
 
 {{define "connect"}}{{.}}{{end}}
+
+{{/* Host-IP picker: one button per LAN IP the launcher detected; the one in
+     use is pressed. [data-current-ip] lets the page prefill the field. */}}
+{{define "hostips"}}{{range .Choices}}<button type="button" data-pick-ip="{{.IP}}" aria-pressed="{{if .Current}}true{{else}}false{{end}}"
+  class="px-3 py-1.5 rounded-full border text-xs font-mono cursor-pointer border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:border-blue-600 aria-pressed:bg-blue-600 aria-pressed:border-blue-600 aria-pressed:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600">{{.IP}}{{if .Interface}} <span class="font-sans opacity-75">· {{.Interface}}</span>{{end}}</button>{{end}}<span hidden data-current-ip="{{.Current}}"></span>{{end}}
 
 {{/* Token fragments: [data-cmd] is what "copy command" copies; the hidden
      [data-prompt] textarea is what "copy prompt for agent" copies. Both carry
@@ -75,7 +80,7 @@
   <td class="py-1.5 px-2 text-sm whitespace-nowrap"><time datetime="{{.Time}}"></time></td>
   <td class="py-1.5 px-2 text-sm whitespace-nowrap">{{.Method}}{{if .CN}} &middot; {{.CN}}{{end}}</td>
   <td class="py-1.5 px-2 font-mono text-xs break-all">{{.Path}}{{if .Image}} ({{.Image}}){{end}}</td>
-  <td class="py-1.5 px-2 font-mono text-xs text-slate-500 dark:text-slate-400 break-all">{{.Reason}}</td>
+  <td class="py-1.5 px-2 font-mono text-xs text-slate-600 dark:text-slate-400 break-all min-w-[16rem]">{{.Reason}}</td>
 </tr>
 {{end}}{{end}}
 

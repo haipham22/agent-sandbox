@@ -316,3 +316,97 @@ func TestHelpers(t *testing.T) {
 		t.Error("tarFiles must refuse absolute paths")
 	}
 }
+
+func TestEdgeCasesFromDogfood(t *testing.T) {
+	f := newFixture(t)
+	s := f.initialize(t, map[string]string{"Authorization": "Bearer " + mint(t, f, "")})
+
+	// Unlabelled sessions get distinct identities, not one shared "mcp".
+	if txt, _ := f.call(t, s, "status", nil); !strings.Contains(txt, "Session: mcp-") || strings.Contains(txt, "Session: mcp from") {
+		t.Errorf("unlabelled session identity: %q", txt)
+	}
+	// Wrong argument types say so instead of "x is required".
+	if txt, isErr := f.call(t, s, "container_logs", map[string]any{"container": "web", "tail": "all"}); !isErr || !strings.Contains(txt, "invalid arguments") {
+		t.Errorf("wrong type: %q", txt)
+	}
+	// Container names cannot smuggle path segments.
+	if txt, isErr := f.call(t, s, "container_logs", map[string]any{"container": "../../info"}); !isErr || !strings.Contains(txt, "not a container name") {
+		t.Errorf("path in container name: %q", txt)
+	}
+	// docker_api refuses unclean paths with a reason, and bounds streams.
+	if txt, isErr := f.call(t, s, "docker_api", map[string]any{"path": "/containers/json/../../info"}); !isErr || !strings.Contains(txt, "clean API path") {
+		t.Errorf("unclean path: %q", txt)
+	}
+	if txt, isErr := f.call(t, s, "docker_api", map[string]any{"path": "/v1.51/containers/web/logs", "query": map[string]string{"follow": "1"}}); !isErr || !strings.Contains(txt, "never returns") {
+		t.Errorf("logs follow: %q", txt)
+	}
+}
+
+func TestPolicyPathAndEventsBound(t *testing.T) {
+	for in, want := range map[string]string{"/v1.51/events": "/events", "/events": "/events", "/vfoo/x": "/vfoo/x", "/volumes": "/volumes"} {
+		if got := policyPath(in); got != want {
+			t.Errorf("policyPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestGuessingTokensClosesSession(t *testing.T) {
+	f := newFixture(t)
+	s := f.initialize(t, nil)
+	var last string
+	for i := 0; i < maxFailedConnects; i++ {
+		last, _ = f.call(t, s, "connect", map[string]string{"token": "nope"})
+	}
+	if !strings.Contains(last, "session is closed") {
+		t.Errorf("after %d wrong tokens: %q", maxFailedConnects, last)
+	}
+	if r := f.send(t, s, nil, `{"jsonrpc":"2.0","id":9,"method":"ping"}`); r.status != http.StatusNotFound {
+		t.Errorf("closed session still answers: %d", r.status)
+	}
+}
+
+func TestLockedSessionsAreCapped(t *testing.T) {
+	st := newSessionStore(time.Hour, 2*time.Hour)
+	unlocked, _ := st.create("10.0.0.9")
+	st.update(unlocked, func(x *session) { x.unlocked = true })
+	for range maxLockedSessions * 3 {
+		if _, err := st.create("10.0.0.1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locked := 0
+	for _, s := range st.byID {
+		if !s.unlocked {
+			locked++
+		}
+	}
+	if locked > maxLockedSessions || st.get(unlocked.id) == nil {
+		t.Errorf("locked sessions = %d (cap %d); unlocked kept = %v", locked, maxLockedSessions, st.get(unlocked.id) != nil)
+	}
+}
+
+func TestParsePortSpecs(t *testing.T) {
+	exposed, bindings, hosts, err := parsePortSpecs([]string{"29300:80", "29301:53/udp", "29310-29312:3000-3002", "29320-29322:9000", "8000"})
+	if err != nil {
+		t.Fatalf("parsePortSpecs: %v", err)
+	}
+	for _, key := range []string{"80/tcp", "53/udp", "3000/tcp", "3001/tcp", "3002/tcp", "9000/tcp", "8000/tcp"} {
+		if _, ok := exposed[key]; !ok {
+			t.Errorf("exposed missing %s", key)
+		}
+	}
+	if len(bindings["3000/tcp"]) != 1 || bindings["3000/tcp"][0]["HostPort"] != "29310" {
+		t.Errorf("range binding 3000 = %v", bindings["3000/tcp"])
+	}
+	if bindings["9000/tcp"][0]["HostPort"] != "29320-29322" {
+		t.Errorf("one container port may bind a host range: %v", bindings["9000/tcp"])
+	}
+	if len(hosts) != 8 {
+		t.Errorf("host ports = %v", hosts)
+	}
+	for _, bad := range []string{"29310-29312:3000-3001", "29330:8000-8001"} {
+		if _, _, _, err := parsePortSpecs([]string{bad}); err == nil {
+			t.Errorf("mismatched sizes %q must be refused", bad)
+		}
+	}
+}

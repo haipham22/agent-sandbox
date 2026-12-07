@@ -5,26 +5,36 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>agent-sandbox</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M8 12h16v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2z' fill='white'/%3E%3Cpath d='M11 9h10v3H11z' fill='white' opacity='.7'/%3E%3C/svg%3E">
 <script src="/static/lib/tailwind-4.3.5.browser.js"></script>
+<style>
+  /* One visible keyboard focus ring for every control, and placeholders that
+     meet AA (Tailwind's default placeholder is a 50% text mix). */
+  button:focus-visible, summary:focus-visible, a:focus-visible {
+    outline: 2px solid var(--color-blue-600, #2563eb); outline-offset: 2px;
+  }
+  input::placeholder { color: var(--color-slate-500, #64748b); opacity: 1; }
+  button:disabled { cursor: not-allowed; }
+</style>
 </head>
 <body x-data="sandbox" class="bg-slate-100 dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-sans antialiased">
 <header class="max-w-3xl mx-auto px-4 pt-6 pb-3 flex flex-wrap items-start justify-between gap-3">
   <div class="flex items-center gap-3">
-    <svg class="w-10 h-10 text-blue-600 dark:text-blue-400 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+    <svg class="w-10 h-10 text-blue-600 dark:text-blue-400 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M3 13h4v4H3zM8 13h4v4H8zM13 13h4v4h-4zM8 8h4v4H8zM13 8h4v4h-4zM13 3h4v4h-4z"/>
       <path d="M19.6 11.2c.5-.3 1.6-.5 2.2-.3.3-1-.1-2-.4-2.4-.1-.2-.3-.2-.4-.1-.9 1.6-2.2 1.9-2.2 1.9" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
     </svg>
     <div>
       <h1 class="text-xl font-bold tracking-tight m-0">agent-sandbox</h1>
-      <p class="m-0 mt-0.5 text-sm text-slate-500 dark:text-slate-400" data-i18n="tagline"></p>
+      <p class="m-0 mt-0.5 text-sm text-slate-600 dark:text-slate-400" data-i18n="tagline"></p>
     </div>
   </div>
   <div class="flex" role="group" aria-label="Language">
-    <button type="button" @click="setLang('vi')" :class="lang === 'vi' ? tabOn : tabOff" class="px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 first:rounded-l-lg last:rounded-r-lg cursor-pointer">VI</button>
-    <button type="button" @click="setLang('en')" :class="lang === 'en' ? tabOn : tabOff" class="px-3 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 first:rounded-l-lg last:rounded-r-lg cursor-pointer">EN</button>
+    <button type="button" @click="setLang('vi')" :class="lang === 'vi' ? tabOn : tabOff" class="first:rounded-l-lg last:rounded-r-lg">VI</button>
+    <button type="button" @click="setLang('en')" :class="lang === 'en' ? tabOn : tabOff" class="first:rounded-l-lg last:rounded-r-lg">EN</button>
   </div>
 </header>
-<main class="max-w-3xl mx-auto px-4 pb-8 grid gap-4">
+<main class="max-w-3xl mx-auto px-4 pb-8 grid grid-cols-1 gap-4">
   <section class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5">
     <h2 class="text-base font-semibold mt-0 mb-3" data-i18n="status.title"></h2>
     <div id="status-body" hx-get="/api/status" hx-trigger="load, every 5s" hx-swap="innerHTML">
@@ -37,7 +47,9 @@
     <p class="m-0 mb-3 text-sm text-slate-500 dark:text-slate-400" data-i18n="connect.desc"></p>
     <form id="ip-form" class="flex flex-wrap items-center gap-2" hx-post="/api/hostip" hx-target="#ip-msg" hx-swap="innerHTML">
       <label for="ip-input" class="text-sm text-slate-500 dark:text-slate-400" data-i18n="connect.ipLabel"></label>
-      <input id="ip-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="192.168.1.10"
+      <div id="ip-choices" class="flex flex-wrap gap-1.5" role="group" aria-label="Host IP"
+        hx-get="/api/hostips" hx-trigger="load, sandbox-refresh from:body" hx-swap="innerHTML"></div>
+      <input id="ip-input" name="ip" type="text" inputmode="url" autocomplete="off" spellcheck="false" data-i18n-placeholder="connect.ipCustom"
         class="flex-1 min-w-40 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 font-mono text-sm focus:outline-2 focus:outline-blue-600">
       <button type="submit" id="ip-save" class="px-3.5 py-2 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 focus:outline-2 focus:outline-blue-600 cursor-pointer" data-i18n="connect.save"></button>
     </form>
@@ -46,7 +58,7 @@
     <div class="flex flex-wrap items-center gap-1.5 mt-4 mb-2" role="group" aria-label="Connection type">
       <button type="button" data-conn="mcp" aria-selected="true" data-i18n="connect.typeMCP"
         class="px-3 py-1.5 text-xs font-semibold rounded-full border cursor-pointer text-slate-500 dark:text-slate-400 border-slate-300 dark:border-slate-600 bg-transparent aria-selected:text-white aria-selected:bg-blue-600 aria-selected:border-blue-600"></button>
-      <span class="ml-3 text-xs text-slate-400 dark:text-slate-500" data-i18n="connect.advancedCli"></span>
+      <span class="ml-3 text-xs text-slate-500 dark:text-slate-500" data-i18n="connect.advancedCli"></span>
       <button type="button" data-conn="shell" aria-selected="false" data-i18n="connect.typeShell"
         class="px-2.5 py-1 text-[11px] font-semibold rounded-full border cursor-pointer text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 bg-transparent aria-selected:text-white aria-selected:bg-slate-600 aria-selected:border-slate-600"></button>
       <button type="button" data-conn="powershell" aria-selected="false" data-i18n="connect.typePS"
@@ -54,12 +66,12 @@
     </div>
     <div class="flex flex-wrap items-center gap-2 mb-2">
       <label for="label-input" class="text-sm text-slate-500 dark:text-slate-400" data-i18n="connect.labelLabel"></label>
-      <input id="label-input" type="text" maxlength="32" pattern="[A-Za-z0-9-]*" autocomplete="off" spellcheck="false"
+      <input id="label-input" type="text" maxlength="32" pattern="[A-Za-z0-9\-]*" autocomplete="off" spellcheck="false"
         data-i18n-placeholder="connect.labelPlaceholder"
         class="flex-1 min-w-36 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 font-mono text-sm focus:outline-2 focus:outline-blue-600">
     </div>
     <div id="connect-out" tabindex="0"
-      class="m-0 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-96 overflow-auto"><span class="text-slate-400" data-i18n="connect.empty"></span></div>
+      class="m-0 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all max-h-96 overflow-auto"><span class="text-slate-500" data-i18n="connect.empty"></span></div>
     <div class="flex flex-wrap items-center gap-2.5 mt-2.5">
       <button type="button" id="gen-btn"
         class="px-3.5 py-2 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
@@ -78,7 +90,7 @@
       <summary class="px-3 py-2 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none" data-i18n="connect.advanced"
         hx-get="/api/connect?format=shell" hx-target="#adv-shell" hx-swap="innerHTML"></summary>
       <pre id="adv-shell" tabindex="0"
-        class="m-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all max-h-60 overflow-auto select-all"><span class="text-slate-400" data-i18n="connect.advancedHint"></span></pre>
+        class="m-2 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all max-h-60 overflow-auto select-all"><span class="text-slate-500" data-i18n="connect.advancedHint"></span></pre>
       <p class="m-2 mt-0 text-xs text-red-600 dark:text-red-400" data-i18n="connect.advancedWarn"></p>
     </details>
   </section>
@@ -110,11 +122,11 @@
       <table class="w-full border-collapse">
         <thead>
           <tr>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.cn"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.remote"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.firstSeen"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.lastSeen"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.requests"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.cn"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.remote"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.firstSeen"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.lastSeen"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="conn.requests"></th>
           </tr>
         </thead>
         <tbody id="conn-body" hx-get="/api/connections" hx-trigger="load, every 10s" hx-swap="innerHTML"></tbody>
@@ -130,10 +142,10 @@
       <table class="w-full border-collapse">
         <thead>
           <tr>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.time"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.method"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.path"></th>
-            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.reason"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.time"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.method"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.path"></th>
+            <th class="text-left py-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 whitespace-nowrap" data-i18n="deny.reason"></th>
           </tr>
         </thead>
         <tbody id="deny-body" hx-get="/api/denylog" hx-trigger="load, every 5s" hx-swap="innerHTML"></tbody>
@@ -143,12 +155,12 @@
   </section>
 </main>
 
-<footer class="max-w-3xl mx-auto px-4 pb-8 text-sm text-slate-500 dark:text-slate-400">
+<footer class="max-w-3xl mx-auto px-4 pb-8 text-sm text-slate-600 dark:text-slate-400">
   <p class="m-1" data-i18n="footer.note"></p>
 </footer>
 
 <dialog id="confirm" x-ref="dlg"
-  class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-5 max-w-md w-[calc(100%-2rem)] backdrop:bg-black/45"
+  class="m-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 p-5 max-w-md w-[calc(100%-2rem)] backdrop:bg-black/45"
   x-effect="$store.confirm.open ? $refs.dlg.showModal() : $refs.dlg.close()"
   @cancel="$store.confirm.answer(false)">
   <h3 class="text-base font-semibold mt-0 mb-2" x-text="$store.confirm.title"></h3>
