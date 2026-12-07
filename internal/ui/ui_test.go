@@ -2,16 +2,21 @@ package ui
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"html"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/haipham22/agent-sandbox/internal/enroll"
 	"github.com/haipham22/agent-sandbox/internal/pki"
 	"github.com/haipham22/agent-sandbox/internal/proxy"
 )
@@ -89,10 +94,12 @@ func fakeDockerd(t *testing.T) (string, *recorder) {
 	return sock, rec
 }
 
-// fixture bundles a handler, its store and the fake dockerd recorder.
+// fixture bundles a handler, its store, the enrollment token store and the
+// fake dockerd recorder.
 type fixture struct {
 	handler http.Handler
 	store   *pki.Store
+	tokens  *enroll.Store
 	rec     *recorder
 }
 
@@ -102,6 +109,7 @@ func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 	if err := store.Ensure("127.0.0.1"); err != nil {
 		t.Fatalf("pki Ensure: %v", err)
 	}
+	tokens := enroll.NewTokenStore(0)
 	denyLog := func() []proxy.DenyEntry {
 		return []proxy.DenyEntry{
 			{Method: "POST", Path: "/containers/create", Reason: "agent-sandbox: privileged is not allowed", Image: "nginx"},
@@ -112,13 +120,15 @@ func newFixture(t *testing.T, sock string, rec *recorder) *fixture {
 		Name:        "sandbox",
 		HostIP:      "127.0.0.1",
 		Port:        2376,
+		EnrollPort:  2377,
 		PortMin:     39300,
 		PortMax:     39399,
 		Store:       store,
 		InnerSocket: sock,
 		DenyLog:     denyLog,
+		Tokens:      tokens,
 	})
-	return &fixture{handler: h, store: store, rec: rec}
+	return &fixture{handler: h, store: store, tokens: tokens, rec: rec}
 }
 
 // get issues a GET against the handler and returns the recorder.
@@ -321,6 +331,25 @@ func TestHostIPValidationAndReissue(t *testing.T) {
 
 // --- revoke ---
 
+// TestRevokeKillsPendingTokens: a command that leaked but was not run yet must
+// stop working the moment the owner revokes — otherwise its token would
+// enroll a certificate signed by the fresh CA.
+func TestRevokeKillsPendingTokens(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	w := f.post(t, "/api/connect/token?format=shell", "")
+	tok := tokenRe.FindStringSubmatch(w.Body.String())
+	if tok == nil {
+		t.Fatal("no token minted")
+	}
+	if w := f.post(t, "/api/revoke", ""); w.Code != http.StatusOK {
+		t.Fatalf("revoke: status %d", w.Code)
+	}
+	if _, ok := f.tokens.Consume(tok[1]); ok {
+		t.Error("a token minted before revoke must be dead after it")
+	}
+}
+
 func TestRevokeRotates(t *testing.T) {
 	sock, rec := fakeDockerd(t)
 	f := newFixture(t, sock, rec)
@@ -486,6 +515,253 @@ func TestConnectionsFragmentEmpty(t *testing.T) {
 	}
 }
 
+// --- connect token flow ---
+
+var tokenRe = regexp.MustCompile(`Bearer ([0-9a-f]{64})`)
+
+func TestConnectTokenFragmentHasNoPrivateKey(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	ca, clientCert := f.clientPEMs(t)
+
+	w := f.post(t, "/api/connect/token?format=shell", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("token connect: status %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, b64prefix(ca)) {
+		t.Error("token command misses the CA base64")
+	}
+	if !strings.Contains(body, ":2377/enroll") {
+		t.Error("token command does not point at the enrollment port")
+	}
+	if !tokenRe.MatchString(body) {
+		t.Fatalf("token command misses a 32-byte hex token:\n%s", body)
+	}
+	for _, banned := range []string{"PRIVATE KEY", "BEGIN CERTIFICATE", b64prefix(clientCert)} {
+		if strings.Contains(body, banned) {
+			t.Errorf("token command leaks client material (%q)", banned)
+		}
+	}
+}
+
+func TestConnectTokenIsSingleUseViaEnroll(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+
+	// Two renders give two different tokens.
+	w1 := f.post(t, "/api/connect/token?format=shell", "")
+	w2 := f.post(t, "/api/connect/token?format=shell", "")
+	tok1 := tokenRe.FindStringSubmatch(w1.Body.String())
+	tok2 := tokenRe.FindStringSubmatch(w2.Body.String())
+	if tok1 == nil || tok2 == nil {
+		t.Fatal("no token in the rendered commands")
+	}
+	if tok1[1] == tok2[1] {
+		t.Error("two renders produced the same token")
+	}
+
+	// The first token enrolls exactly once against a real enroll handler.
+	enrollSrv := httptest.NewServer(enroll.Handler(enroll.Options{Store: f.store, Tokens: f.tokens}))
+	defer enrollSrv.Close()
+
+	enrollOnce := func(token string) int {
+		req, _ := http.NewRequest(http.MethodPost, enrollSrv.URL+"/enroll", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("enroll: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := enrollOnce(tok1[1]); code != http.StatusOK {
+		t.Errorf("first enrollment: status %d, want 200", code)
+	}
+	if code := enrollOnce(tok1[1]); code != http.StatusForbidden {
+		t.Errorf("token reuse: status %d, want 403", code)
+	}
+	if code := enrollOnce(tok2[1]); code != http.StatusOK {
+		t.Errorf("second token: status %d, want 200", code)
+	}
+}
+
+func TestConnectTokenBadFormat(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	for _, bad := range []string{"all", "bogus"} {
+		if w := f.post(t, "/api/connect/token?format="+bad, ""); w.Code != http.StatusBadRequest {
+			t.Errorf("format %q: status %d, want 400", bad, w.Code)
+		}
+	}
+}
+
+func TestConnectTokenLabel(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+
+	w := f.post(t, "/api/connect/token?format=shell&label=proj-1", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("labeled token connect: status %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "project: proj-1") {
+		t.Errorf("labeled command misses the project tag:\n%s", body)
+	}
+	// The issued cert for that token carries the labeled CN.
+	tok := tokenRe.FindStringSubmatch(body)
+	if tok == nil {
+		t.Fatal("no token in the labeled command")
+	}
+	if label, ok := f.tokens.Consume(tok[1]); !ok || label != "proj-1" {
+		t.Errorf("Consume = %q, %v; want proj-1, true", label, ok)
+	}
+
+	// Invalid labels are rejected outright.
+	for _, bad := range []string{"sl/ash", "excl!aim", strings.Repeat("x", 33)} {
+		if w := f.post(t, "/api/connect/token?format=shell&label="+bad, ""); w.Code != http.StatusBadRequest {
+			t.Errorf("label %q: status %d, want 400", bad, w.Code)
+		}
+	}
+	// Empty label stays fine.
+	if w := f.post(t, "/api/connect/token?format=shell&label=", ""); w.Code != http.StatusOK {
+		t.Errorf("empty label: status %d, want 200", w.Code)
+	}
+}
+
+func TestConnectMCPFragment(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	ca, clientCert := f.clientPEMs(t)
+
+	w := f.post(t, "/api/connect/token?format=mcp", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("mcp connect: status %d: %s", w.Code, w.Body.String())
+	}
+	// The fragment is HTML-escaped; unescape before asserting content.
+	body := html.UnescapeString(w.Body.String())
+	for _, want := range []string{
+		`id="mcp-boot"`,
+		`id="mcp-json"`,
+		"uvx",
+		`"args": ["mcp-server-docker"]`,
+		`"DOCKER_HOST": "tcp://127.0.0.1:2376"`,
+		`"DOCKER_TLS_VERIFY": "1"`,
+		`"DOCKER_CERT_PATH": "${HOME}/.agent-sandbox/sandbox"`,
+		`claude mcp add sandbox -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_TLS_VERIFY=1 -e DOCKER_CERT_PATH="${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}" -- uvx mcp-server-docker`,
+		"Authorization: Bearer ",
+		b64prefix(ca), // bootstrap embeds the CA like the shell flow
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("mcp fragment missing %q", want)
+		}
+	}
+	// The agent prompt carries the bootstrap and the registration with the
+	// SAME token — copying it must not need a second token.
+	prompt := fragPrompt(t, body)
+	if got, want := tokenRe.FindAllString(prompt, -1), tokenRe.FindAllString(mcpBoot(t, body), -1); len(got) != 1 || got[0] != want[0] {
+		t.Errorf("mcp prompt token %v, want exactly the bootstrap token %v", got, want)
+	}
+	if !strings.Contains(prompt, "claude mcp add sandbox") {
+		t.Error("mcp prompt must tell the agent to register the MCP server")
+	}
+	// The MCP JSON step must not carry private material.
+	if strings.Contains(body, "PRIVATE KEY") || strings.Contains(body, b64prefix(clientCert)) {
+		t.Error("mcp fragment leaks client material")
+	}
+	// Bootstrap is the same cert-fetch command the shell tab renders (modulo
+	// the freshly minted token, which differs per render).
+	wShell := f.post(t, "/api/connect/token?format=shell", "")
+	bootMCP := mcpBoot(t, body)
+	bootShell := fragCmd(t, html.UnescapeString(wShell.Body.String()))
+	if tokenRe.ReplaceAllString(bootMCP, "Bearer <token>") != tokenRe.ReplaceAllString(bootShell, "Bearer <token>") {
+		t.Errorf("mcp bootstrap must be identical to the shell command\nmcp:\n%s\nshell:\n%s", bootMCP, bootShell)
+	}
+	// The token in the mcp bootstrap is single-use against the enroll handler.
+	tok := tokenRe.FindStringSubmatch(bootMCP)
+	if tok == nil {
+		t.Fatal("no token in the mcp bootstrap")
+	}
+	if _, ok := f.tokens.Consume(tok[1]); !ok {
+		t.Error("the mcp bootstrap token must be a live token")
+	}
+}
+
+func TestConnectAdvancedRejectsMCP(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	if w := f.get(t, "/api/connect?format=mcp"); w.Code != http.StatusBadRequest {
+		t.Errorf("advanced mcp: status %d, want 400", w.Code)
+	}
+}
+
+// mcpBoot extracts the bootstrap command text from an mcp fragment.
+// fragCmd extracts the [data-cmd] command of an unescaped shell/PowerShell
+// token fragment.
+func fragCmd(t *testing.T, body string) string {
+	t.Helper()
+	const open = "<span data-cmd>"
+	start := strings.Index(body, open)
+	end := strings.Index(body, "</span>")
+	if start < 0 || end < start {
+		t.Fatalf("cannot locate [data-cmd] in:\n%s", body)
+	}
+	return body[start+len(open) : end]
+}
+
+// fragPrompt extracts the hidden [data-prompt] agent prompt of an unescaped
+// token fragment.
+func fragPrompt(t *testing.T, body string) string {
+	t.Helper()
+	const open = "<textarea hidden data-prompt>"
+	start := strings.Index(body, open)
+	end := strings.Index(body, "</textarea>")
+	if start < 0 || end < start {
+		t.Fatalf("cannot locate [data-prompt] in:\n%s", body)
+	}
+	return body[start+len(open) : end]
+}
+
+func TestConnectTokenPromptSharesToken(t *testing.T) {
+	sock, rec := fakeDockerd(t)
+	f := newFixture(t, sock, rec)
+	for _, tc := range []struct{ format, cmdMark, promptMark string }{
+		{"shell", "| tar -xz -C", "Run the shell command at the bottom in bash or zsh"},
+		{"powershell", "curl.exe -fsS -X POST", "Run the PowerShell command at the bottom"},
+	} {
+		w := f.post(t, "/api/connect/token?format="+tc.format, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", tc.format, w.Code, w.Body.String())
+		}
+		body := html.UnescapeString(w.Body.String())
+		cmd, prompt := fragCmd(t, body), fragPrompt(t, body)
+		if !strings.Contains(cmd, tc.cmdMark) || !strings.Contains(prompt, tc.promptMark) {
+			t.Errorf("%s: command or prompt has the wrong flavour\ncmd:\n%s\nprompt:\n%s", tc.format, cmd, prompt)
+		}
+		// One generate = one token: the prompt embeds the command verbatim.
+		if !strings.Contains(prompt, cmd) {
+			t.Errorf("%s: the prompt must embed the exact command (same token)", tc.format)
+		}
+		if n := len(tokenRe.FindAllString(body, -1)); n != 2 {
+			t.Errorf("%s: want the one token twice (command + prompt), found %d occurrences", tc.format, n)
+		}
+	}
+}
+
+func mcpBoot(t *testing.T, body string) string {
+	t.Helper()
+	start := strings.Index(body, `id="mcp-boot"`)
+	end := strings.Index(body, `</pre>`)
+	if start < 0 || end < 0 || end < start {
+		t.Fatalf("cannot locate the bootstrap block in:\n%s", body)
+	}
+	seg := body[start:end]
+	if i := strings.Index(seg, ">"); i >= 0 {
+		seg = seg[i+1:]
+	}
+	return strings.TrimSpace(seg)
+}
+
 // --- static assets ---
 
 func TestStaticServed(t *testing.T) {
@@ -516,6 +792,8 @@ func TestStaticServed(t *testing.T) {
 		"/static/lib/alpine-3.14.9.min.js",
 		"/static/lib/tailwind-4.3.5.browser.js",
 		"/static/app.js",
+		"/static/i18n/vi.json",
+		"/static/i18n/en.json",
 	} {
 		if w := f.get(t, path); w.Code != http.StatusOK {
 			t.Errorf("%s: status %d", path, w.Code)
@@ -523,6 +801,63 @@ func TestStaticServed(t *testing.T) {
 	}
 	if w := f.get(t, "/static/nope.js"); w.Code != http.StatusNotFound {
 		t.Errorf("unknown asset: status %d, want 404", w.Code)
+	}
+}
+
+// TestI18NDictionaries keeps the translation files honest: every language has
+// exactly the keys of vi.json, and every key the page, the fragments or
+// app.js reference exists.
+func TestI18NDictionaries(t *testing.T) {
+	load := func(lang string) map[string]string {
+		raw, err := fs.ReadFile(staticFiles, "static/i18n/"+lang+".json")
+		if err != nil {
+			t.Fatalf("%s.json: %v", lang, err)
+		}
+		var d map[string]string
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatalf("%s.json is not a flat string map: %v", lang, err)
+		}
+		return d
+	}
+	vi := load("vi")
+	entries, err := fs.ReadDir(staticFiles, "static/i18n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		lang := strings.TrimSuffix(e.Name(), ".json")
+		d := load(lang)
+		for k := range vi {
+			if d[k] == "" {
+				t.Errorf("%s.json: missing or empty key %q", lang, k)
+			}
+		}
+		for k := range d {
+			if _, ok := vi[k]; !ok {
+				t.Errorf("%s.json: key %q is not in vi.json", lang, k)
+			}
+		}
+	}
+
+	refRe := regexp.MustCompile(`data-(?:i18n|i18n-placeholder|msg-key)="([a-zA-Z0-9.]+)"|\bt\('([a-zA-Z0-9.]+)'\)`)
+	for _, src := range []struct {
+		fsys fs.FS
+		path string
+	}{
+		{staticFiles, "static/index.html"},
+		{staticFiles, "static/app.js"},
+		{templateFiles, "templates/fragments.tmpl"},
+	} {
+		raw, err := fs.ReadFile(src.fsys, src.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range refRe.FindAllStringSubmatch(string(raw), -1) {
+			key := m[1] + m[2]
+			if _, ok := vi[key]; !ok {
+				t.Errorf("%s references i18n key %q, missing from vi.json", src.path, key)
+			}
+		}
 	}
 }
 

@@ -40,12 +40,12 @@ func TestRenderShellGolden(t *testing.T) {
 	cert := b64std(t, goldenCert)
 	key := b64std(t, goldenKey)
 	want := "# WARNING: Anyone holding this command controls the sandbox; do not send it through shared chats.\n" +
-		"mkdir -p $HOME/.agent-sandbox/sandbox \\\n" +
-		"  && printf %s '" + ca + "' | base64 -d > $HOME/.agent-sandbox/sandbox/ca.pem \\\n" +
-		"  && printf %s '" + cert + "' | base64 -d > $HOME/.agent-sandbox/sandbox/cert.pem \\\n" +
-		"  && printf %s '" + key + "' | base64 -d > $HOME/.agent-sandbox/sandbox/key.pem \\\n" +
+		"mkdir -p ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox} \\\n" +
+		"  && printf %s '" + ca + "' | base64 -d > ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/ca.pem \\\n" +
+		"  && printf %s '" + cert + "' | base64 -d > ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/cert.pem \\\n" +
+		"  && printf %s '" + key + "' | base64 -d > ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/key.pem \\\n" +
 		"  && (docker context rm -f sandbox >/dev/null 2>&1 || true) \\\n" +
-		"  && docker context create sandbox --docker \"host=tcp://192.168.0.42:2376,ca=$HOME/.agent-sandbox/sandbox/ca.pem,cert=$HOME/.agent-sandbox/sandbox/cert.pem,key=$HOME/.agent-sandbox/sandbox/key.pem\" \\\n" +
+		"  && docker context create sandbox --docker \"host=tcp://192.168.0.42:2376,ca=${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/ca.pem,cert=${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/cert.pem,key=${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/key.pem\" \\\n" +
 		"  && docker --context sandbox version >/dev/null 2>&1 \\\n" +
 		"  && echo \"agent-sandbox: sandbox 'sandbox' at 192.168.0.42:2376 is ready — use: docker --context sandbox <command>\" \\\n" +
 		"  || echo \"agent-sandbox: FAILED to set up context 'sandbox' — is the sandbox running and reachable at 192.168.0.42:2376?\""
@@ -63,7 +63,7 @@ func TestRenderPowerShellGolden(t *testing.T) {
 		t.Error("missing warning line")
 	}
 	for _, want := range []string{
-		`$D="$HOME\.agent-sandbox\sandbox"`,
+		`$D=If ($env:AGENT_SANDBOX_DIR) { $env:AGENT_SANDBOX_DIR } Else { "$HOME\.agent-sandbox\sandbox" }`,
 		`New-Item -ItemType Directory -Force $D | Out-Null`,
 		`[Convert]::FromBase64String('` + b64std(t, goldenCA) + `')`,
 		`[Convert]::FromBase64String('` + b64std(t, goldenCert) + `')`,
@@ -101,7 +101,8 @@ func TestRenderAgentGolden(t *testing.T) {
 		"Bind mounts only see files inside the sandbox",
 		`{"message": "agent-sandbox: <reason> — <fix>"}`,
 		"do not send it through shared chats",
-		"mkdir -p $HOME/.agent-sandbox/sandbox",
+		"mkdir -p ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}",
+		"export AGENT_SANDBOX_DIR first so your keys land in",
 		"docker context create sandbox",
 	} {
 		if !strings.Contains(got, want) {
@@ -126,6 +127,159 @@ func TestRenderAll(t *testing.T) {
 	}
 	if !strings.Contains(got, p.Shell()) || !strings.Contains(got, p.PowerShell()) || !strings.Contains(got, p.Agent()) {
 		t.Error("all render must contain all three renders")
+	}
+}
+
+// --- token flow: CA + one-time token, never the private key ---
+
+func tokenParams(t *testing.T) Params {
+	t.Helper()
+	p := goldenParams(t)
+	p.EnrollPort = 2377
+	p.Token = "onetimetoken"
+	// The token flow carries no client material at all.
+	p.ClientCert, p.ClientKey = nil, nil
+	return p
+}
+
+func TestRenderTokenShellGolden(t *testing.T) {
+	got := tokenParams(t).TokenShell()
+
+	for _, want := range []string{
+		"# WARNING: Anyone holding this command controls the sandbox",
+		"ONE-TIME and expires in 5 minutes",
+		"valid for ~24 hours",
+		b64std(t, goldenCA),
+		`printf %s '` + b64std(t, goldenCA) + `' | base64 -d > ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/ca.pem`,
+		`curl -fsS -X POST --cacert ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/ca.pem -H "Authorization: Bearer onetimetoken" https://192.168.0.42:2377/enroll | tar -xz -C ${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}`,
+		`docker context create sandbox --docker "host=tcp://192.168.0.42:2376,ca=${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/ca.pem,cert=${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/cert.pem,key=${AGENT_SANDBOX_DIR:-$HOME/.agent-sandbox/sandbox}/key.pem"`,
+		"token still valid (one-time, 5 minutes)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("token shell render missing %q", want)
+		}
+	}
+	// The private key and its certificate never appear.
+	for _, banned := range []string{b64std(t, goldenCert), b64std(t, goldenKey), "CLIENT", "PRIVATE KEY"} {
+		if strings.Contains(got, banned) {
+			t.Errorf("token shell render leaks %q", banned)
+		}
+	}
+}
+
+func TestRenderTokenPowerShell(t *testing.T) {
+	got := tokenParams(t).TokenPowerShell()
+
+	for _, want := range []string{
+		b64std(t, goldenCA),
+		`$D=If ($env:AGENT_SANDBOX_DIR) { $env:AGENT_SANDBOX_DIR } Else { "$HOME\.agent-sandbox\sandbox" }`,
+		"curl.exe -fsS -X POST --cacert \"$D\\ca.pem\" -H \"Authorization: Bearer onetimetoken\" https://192.168.0.42:2377/enroll -o \"$D\\enroll.tgz\"",
+		"tar -xzf \"$D\\enroll.tgz\" -C \"$D\"",
+		"docker context create sandbox",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("token powerShell render missing %q", want)
+		}
+	}
+	if strings.Contains(got, b64std(t, goldenKey)) {
+		t.Error("token powerShell render leaks the client key")
+	}
+}
+
+func TestRenderTokenAgent(t *testing.T) {
+	p := tokenParams(t)
+	got := p.TokenAgent()
+
+	for _, want := range []string{
+		"# Docker sandbox for AI agents",
+		"one-time and expires in 5 minutes",
+		"~24h",
+		"docker --context sandbox <command>",
+		"DOCKER_CONTEXT=sandbox",
+		"do not send it through shared chats",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("token agent render missing %q", want)
+		}
+	}
+	if !strings.Contains(got, p.TokenShell()) {
+		t.Error("token agent render must embed the token shell command verbatim")
+	}
+	if strings.Contains(got, b64std(t, goldenKey)) {
+		t.Error("token agent render leaks the client key")
+	}
+}
+
+// Even if a caller leaves the client material in Params, RenderToken must
+// never emit it.
+func TestRenderTokenNeverEmbedsClientMaterial(t *testing.T) {
+	p := goldenParams(t) // ClientCert/ClientKey populated
+	p.EnrollPort = 2377
+	p.Token = "onetimetoken"
+	for _, f := range []Format{FormatShell, FormatPowerShell, FormatAgent} {
+		out, err := p.RenderToken(f)
+		if err != nil {
+			t.Fatalf("render token %s: %v", f, err)
+		}
+		for _, banned := range []string{b64std(t, goldenCert), b64std(t, goldenKey)} {
+			if strings.Contains(out, banned) {
+				t.Errorf("format %s leaks client material", f)
+			}
+		}
+		if !strings.Contains(out, b64std(t, goldenCA)) {
+			t.Errorf("format %s misses the CA base64", f)
+		}
+	}
+	if _, err := p.RenderToken(FormatAll); err == nil {
+		t.Error("RenderToken(all) must fail — all is a CLI-only direct-embed bundle")
+	}
+}
+
+// --- project label + MCP config ---
+
+func TestLabelSuffixAppearsInEcho(t *testing.T) {
+	p := tokenParams(t)
+	p.Label = "proj-1"
+	got := p.TokenShell()
+	if !strings.Contains(got, "sandbox 'sandbox' (project: proj-1) at 192.168.0.42:2376") {
+		t.Errorf("label suffix missing from the echo line:\n%s", got)
+	}
+	// Without a label the echo line stays clean.
+	if strings.Contains(tokenParams(t).TokenShell(), "project:") {
+		t.Error("no-label render must not carry a project suffix")
+	}
+}
+
+func TestMCPConfigJSON(t *testing.T) {
+	got := tokenParams(t).MCPConfigJSON()
+	for _, want := range []string{
+		`"mcpServers"`,
+		`"command": "uvx"`,
+		`"args": ["mcp-server-docker"]`,
+		`"DOCKER_HOST": "tcp://192.168.0.42:2376"`,
+		`"DOCKER_TLS_VERIFY": "1"`,
+		`"DOCKER_CERT_PATH": "${HOME}/.agent-sandbox/sandbox"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("MCP config missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "PRIVATE KEY") {
+		t.Error("MCP config must never contain key material")
+	}
+}
+
+func TestParseFormatMCP(t *testing.T) {
+	if f, err := ParseFormat("mcp"); err != nil || f != FormatMCP {
+		t.Errorf("ParseFormat(mcp) = %v, %v; want mcp, nil", f, err)
+	}
+	// mcp is not a command format: both renderers reject it.
+	p := tokenParams(t)
+	if _, err := p.RenderToken(FormatMCP); err == nil {
+		t.Error("RenderToken(mcp) must fail — the UI renders it as a fragment")
+	}
+	if _, err := p.Render(FormatMCP); err == nil {
+		t.Error("Render(mcp) must fail")
 	}
 }
 

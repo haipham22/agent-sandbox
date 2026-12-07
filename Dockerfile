@@ -24,6 +24,6 @@ COPY --from=build /out/sandboxd /usr/local/bin/sandboxd
 # on one volume, separated by these paths.
 VOLUME ["/var/lib/docker", "/var/lib/agent-sandbox"]
 
-EXPOSE 2376 8080
+EXPOSE 2376 2377 8080
 
 ENTRYPOINT ["/sbin/tini", "--", "sandboxd"]

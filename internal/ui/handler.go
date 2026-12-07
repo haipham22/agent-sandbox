@@ -23,17 +23,20 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/haipham22/agent-sandbox/internal/connect"
+	"github.com/haipham22/agent-sandbox/internal/enroll"
 	"github.com/haipham22/agent-sandbox/internal/pki"
 	"github.com/haipham22/agent-sandbox/internal/proxy"
 )
@@ -66,6 +69,14 @@ type Options struct {
 	// RecentConnections returns the proxy's recent API clients, most recently
 	// active first.
 	RecentConnections func() []proxy.Connection
+
+	// Tokens mints the one-time enrollment tokens the default connect
+	// command carries. Nil disables the token flow (and the button).
+	Tokens *enroll.Store
+
+	// EnrollPort is the TLS enrollment port the token command exchanges the
+	// token on.
+	EnrollPort int
 }
 
 // handler serves the static page and the fragment endpoints.
@@ -97,6 +108,7 @@ func Handler(opts Options) http.Handler {
 	mux.HandleFunc("GET /api/status", h.status)
 	mux.HandleFunc("GET /api/connect", h.connectCmd)
 	mux.HandleFunc("POST /api/hostip", h.hostIP)
+	mux.HandleFunc("POST /api/connect/token", h.connectToken)
 	mux.HandleFunc("POST /api/revoke", h.revoke)
 	mux.HandleFunc("POST /api/clean", h.clean)
 	mux.HandleFunc("GET /api/denylog", h.denylog)
@@ -205,6 +217,24 @@ type connRow struct {
 	Requests int64
 }
 
+// mcpView backs the two-step MCP fragment: the bootstrap cert-fetch command
+// (shared with the shell flow), the `claude mcp add` registration for Claude
+// Code, the mcpServers JSON for file-configured clients, and the agent prompt
+// carrying the same token.
+type mcpView struct {
+	Bootstrap string
+	AddCmd    string
+	Config    string
+	Prompt    string
+}
+
+// tokenView backs a shell/PowerShell token fragment: the command to run and
+// the agent prompt wrapping it, both carrying the same one-time token.
+type tokenView struct {
+	Cmd    string
+	Prompt string
+}
+
 // oobData is the combined answer to a mutating action: the action's own
 // message plus an out-of-band refresh of the status card.
 type oobData struct {
@@ -254,9 +284,10 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) connectCmd(w http.ResponseWriter, r *http.Request) {
 	format, err := connect.ParseFormat(r.URL.Query().Get("format"))
-	if err != nil || format == connect.FormatAll {
-		// "all" is a CLI-only bundle; the UI tabs address each format directly.
-		fail(w, http.StatusBadRequest, "format must be agent, shell or powershell")
+	if err != nil || format == connect.FormatAll || format == connect.FormatMCP {
+		// "all" is a CLI-only bundle; mcp is a token-flow-only fragment. The
+		// advanced direct-embed section covers agent/shell/powershell.
+		fail(w, http.StatusBadRequest, "advanced format must be agent, shell or powershell")
 		return
 	}
 	ca, cert, key, err := h.opts.Store.ClientPEMs()
@@ -284,6 +315,93 @@ func (h *handler) connectCmd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.render(w, http.StatusOK, "connect", cmd)
+}
+
+// --- API: connect (one-time token flow, the default) ---
+
+// connectToken mints a one-time enrollment token and renders the matching
+// content: CA certificate plus token, no private key material. The agent
+// machine exchanges the token for a short-lived certificate at the enrollment
+// listener within the TTL. An optional label (letters/digits/dash, max 32)
+// names the issued certificate's CN (agent-<label>) so tenants on a shared
+// machine stay distinguishable. Format mcp renders the two-step MCP fragment
+// (bootstrap command + mcpServers JSON) instead of a single command.
+func (h *handler) connectToken(w http.ResponseWriter, r *http.Request) {
+	format, err := connect.ParseFormat(r.URL.Query().Get("format"))
+	if err != nil || format == connect.FormatAll {
+		fail(w, http.StatusBadRequest, "format must be mcp, agent, shell or powershell")
+		return
+	}
+	label, err := sanitizeLabel(r.URL.Query().Get("label"))
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.opts.Tokens == nil {
+		fail(w, http.StatusServiceUnavailable, "the token flow is not available in this build")
+		return
+	}
+	token, err := h.opts.Tokens.New(label)
+	if err != nil {
+		log.Printf("sandboxd/ui: mint token: %v", err)
+		fail(w, http.StatusInternalServerError, "cannot mint an enrollment token")
+		return
+	}
+	log.Printf("sandboxd/ui: minted an enrollment token (single use)")
+	ca, _, _, err := h.opts.Store.ClientPEMs()
+	if err != nil {
+		log.Printf("sandboxd/ui: ca pem: %v", err)
+		fail(w, http.StatusInternalServerError, "certificate store is not loaded")
+		return
+	}
+	ip := h.hostIPValue()
+	if ip == "" {
+		ip = "127.0.0.1"
+	}
+	params := connect.Params{
+		Name:       h.opts.Name,
+		Host:       ip,
+		Port:       h.opts.Port,
+		PortRange:  fmtRange(h.opts.PortMin, h.opts.PortMax),
+		EnrollPort: h.opts.EnrollPort,
+		Token:      token,
+		Label:      label,
+		CACert:     ca,
+	}
+	prompt, err := params.TokenPrompt(format)
+	if err != nil {
+		log.Printf("sandboxd/ui: render %s prompt: %v", format, err)
+		fail(w, http.StatusInternalServerError, "cannot render the command")
+		return
+	}
+	if format == connect.FormatMCP {
+		h.render(w, http.StatusOK, "mcp", mcpView{
+			Bootstrap: params.TokenShell(),
+			AddCmd:    params.MCPAddCommand(),
+			Config:    params.MCPConfigJSON(),
+			Prompt:    prompt,
+		})
+		return
+	}
+	cmd, err := params.RenderToken(format)
+	if err != nil {
+		log.Printf("sandboxd/ui: render %s: %v", format, err)
+		fail(w, http.StatusInternalServerError, "cannot render the command")
+		return
+	}
+	h.render(w, http.StatusOK, "token", tokenView{Cmd: cmd, Prompt: prompt})
+}
+
+// labelPattern is what a project label may contain: letters, digits and
+// dashes, at most 32 characters, empty allowed.
+var labelPattern = regexp.MustCompile(`^[A-Za-z0-9-]{0,32}$`)
+
+func sanitizeLabel(raw string) (string, error) {
+	label := strings.TrimSpace(raw)
+	if !labelPattern.MatchString(label) {
+		return "", errors.New("label must be letters, digits or dashes, at most 32 characters")
+	}
+	return label, nil
 }
 
 // --- API: host IP ---
@@ -332,6 +450,12 @@ func (h *handler) hostIP(w http.ResponseWriter, r *http.Request) {
 // seconds, and the UI's own connect output already reflects the new client
 // certificate on its next refresh.
 func (h *handler) revoke(w http.ResponseWriter, r *http.Request) {
+	// Kill outstanding enrollment tokens first (fail-safe even if the rotate
+	// below fails): an unused token from a leaked command would otherwise
+	// still enroll — and against the fresh CA.
+	if h.opts.Tokens != nil {
+		h.opts.Tokens.RevokeAll()
+	}
 	if err := h.opts.Store.Rotate(h.hostIPValue()); err != nil {
 		log.Printf("sandboxd/ui: rotate: %v", err)
 		fail(w, http.StatusInternalServerError, "cannot rotate the certificates")

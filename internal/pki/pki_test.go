@@ -49,6 +49,80 @@ func wantContains(t *testing.T, got []string, want ...string) {
 	}
 }
 
+func TestIssueClientCertWithTTL(t *testing.T) {
+	s := newStore(t)
+	if err := s.Ensure("127.0.0.1"); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	certPEM, keyPEM, err := s.IssueClientCert(24*time.Hour, "")
+	if err != nil {
+		t.Fatalf("IssueClientCert: %v", err)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("issued pair does not parse: %v", err)
+	}
+	cert, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse issued cert: %v", err)
+	}
+	if cert.Subject.CommonName != "agent" {
+		t.Errorf("CN = %q, want agent", cert.Subject.CommonName)
+	}
+	if cert.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		t.Error("issued cert lacks the digital-signature key usage")
+	}
+
+	// Lifetime honours the TTL (NotBefore is backdated one hour).
+	life := cert.NotAfter.Sub(cert.NotBefore)
+	if life < 23*time.Hour || life > 25*time.Hour {
+		t.Errorf("lifetime = %v, want ~24h", life)
+	}
+
+	// It chains to the store's CA and works as a client cert.
+	pool := x509.NewCertPool()
+	info, err := s.Status("")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	caPEM, _, _, err := s.ClientPEMs()
+	if err != nil {
+		t.Fatalf("ClientPEMs: %v", err)
+	}
+	if !pool.AppendCertsFromPEM(caPEM) {
+		t.Fatal("cannot parse CA pem")
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots:     pool,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		t.Errorf("issued cert does not verify against the CA: %v", err)
+	}
+
+	// A shorter TTL is honoured too.
+	certPEM2, _, err := s.IssueClientCert(1*time.Hour, "proj-1")
+	if err != nil {
+		t.Fatalf("IssueClientCert 1h: %v", err)
+	}
+	block, _ := pem.Decode(certPEM2)
+	if block == nil {
+		t.Fatal("no CERTIFICATE block for the 1h cert")
+	}
+	cert2, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse 1h cert: %v", err)
+	}
+	if life2 := cert2.NotAfter.Sub(cert2.NotBefore); life2 < 59*time.Minute || life2 > 61*time.Minute {
+		t.Errorf("1h cert lifetime = %v", life2)
+	}
+
+	// Issuing did not disturb the stored set.
+	if info2, err := s.Status(""); err != nil || info2.CAFingerprint != info.CAFingerprint {
+		t.Errorf("stored CA changed by IssueClientCert (err=%v)", err)
+	}
+}
+
 func TestEnsureGenerates(t *testing.T) {
 	s := newStore(t)
 	if err := s.Ensure("192.168.1.10"); err != nil {

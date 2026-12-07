@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/haipham22/agent-sandbox/internal/connect"
+	"github.com/haipham22/agent-sandbox/internal/enroll"
 	"github.com/haipham22/agent-sandbox/internal/pki"
 	"github.com/haipham22/agent-sandbox/internal/policy"
 	"github.com/haipham22/agent-sandbox/internal/proxy"
@@ -43,7 +44,9 @@ Usage:
 
   sandboxd [serve]    supervise the inner dockerd, run the mTLS policy proxy
                       and the web UI
-  sandboxd connect    print the command an agent machine should run
+  sandboxd connect    print the direct-embed command an agent machine should
+                      run (contains the private key; the UI's default flow is
+                      a one-time enrollment token instead)
                       [--format=shell|powershell|agent|all] [--host-ip=X]
   sandboxd rotate     replace the CA, server and client certificates
                       [--host-ip=X]
@@ -51,7 +54,7 @@ Usage:
 
 Every flag has an environment variable of the same name
 (SANDBOX_NAME, SANDBOX_HOST_IP, SANDBOX_PORT_RANGE, SANDBOX_API_PORT,
-SANDBOX_UI_PORT, SANDBOX_DATA_DIR, SANDBOX_DOCKER_ROOT,
+SANDBOX_ENROLL_PORT, SANDBOX_UI_PORT, SANDBOX_DATA_DIR, SANDBOX_DOCKER_ROOT,
 SANDBOX_INNER_SOCKET, SANDBOX_DOCKERD_BIN); see deployment/.env.example.
 `
 
@@ -85,6 +88,7 @@ type config struct {
 	portMin     int
 	portMax     int
 	apiPort     int
+	enrollPort  int
 	uiPort      int
 	dataDir     string
 	dockerRoot  string
@@ -108,6 +112,9 @@ func loadConfig() (config, error) {
 		return c, err
 	}
 	if c.uiPort, err = envInt("SANDBOX_UI_PORT", 8080); err != nil {
+		return c, err
+	}
+	if c.enrollPort, err = envInt("SANDBOX_ENROLL_PORT", 2377); err != nil {
 		return c, err
 	}
 	if c.portMin, c.portMax, err = parsePortRange(envStr("SANDBOX_PORT_RANGE", "39300-39399")); err != nil {
@@ -232,17 +239,39 @@ func serve() {
 		}
 	}()
 
+	// Enrollment listener: TLS with the same server certificate chain, no
+	// client certificate required — the one-time bearer token authenticates.
+	// It serves exactly POST /enroll and never touches the inner socket.
+	tokens := enroll.NewTokenStore(enroll.DefaultTokenTTL)
+	enrollSrv := &http.Server{Handler: enroll.Handler(enroll.Options{
+		Store:  store,
+		Tokens: tokens,
+	})}
+	enrollLn, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.enrollPort))
+	if err != nil {
+		log.Fatalf("sandboxd: listen :%d: %v", cfg.enrollPort, err)
+	}
+	enrollLn = tls.NewListener(enrollLn, store.EnrollTLSConfig())
+	go func() {
+		log.Printf("sandboxd: enrollment listener on :%d (TLS, one-time tokens)", cfg.enrollPort)
+		if err := enrollSrv.Serve(enrollLn); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("sandboxd: enrollment listener: %v", err)
+		}
+	}()
+
 	// Owner UI, plain HTTP; the container publishes it on 127.0.0.1 only.
 	uiSrv := &http.Server{Handler: ui.Handler(ui.Options{
 		Name:              cfg.name,
 		HostIP:            cfg.hostIP,
 		Port:              cfg.apiPort,
+		EnrollPort:        cfg.enrollPort,
 		PortMin:           cfg.portMin,
 		PortMax:           cfg.portMax,
 		Store:             store,
 		InnerSocket:       cfg.innerSocket,
 		DenyLog:           px.DenyLog,
 		RecentConnections: px.RecentConnections,
+		Tokens:            tokens,
 	})}
 	uiLn, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.uiPort))
 	if err != nil {

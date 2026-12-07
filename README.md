@@ -30,8 +30,9 @@ flowchart LR
     dockerd --> apps
 ```
 
-No SSH anywhere. No MCP server needed on the agent side — the standard Docker
-CLI (and `docker compose`) just works.
+No SSH anywhere, and nothing custom on the agent side: the agent uses the
+stock [`mcp-server-docker`](https://github.com/ckreiling/mcp-server-docker) MCP
+server, or just the plain Docker CLI (`docker compose` included).
 
 ## Quick start
 
@@ -41,6 +42,7 @@ CLI (and `docker compose`) just works.
 docker run -d --name agent-sandbox \
   --privileged --memory=6g \
   -p 2376:2376 \
+  -p 2377:2377 \
   -p 127.0.0.1:8080:8080 \
   -p 39300-39399:39300-39399 \
   -e SANDBOX_HOST_IP=<your-LAN-IP> \
@@ -50,25 +52,38 @@ docker run -d --name agent-sandbox \
 `--privileged` is required: this is Docker-in-Docker. The sandbox's power is
 bounded by its own container, not by your daemon (see [Security model](#security-model)).
 
-**2. Get the connection command** — either from the UI at
-`http://localhost:8080` or straight from the container:
+**2. Generate a connection** — open `http://localhost:8080`, pick the
+connection type (**MCP** for Claude Code — the default — **Shell** for
+macOS/Linux, or **PowerShell**), optionally type a project label, and click
+**Generate connection command**. Then:
 
-```sh
-docker exec agent-sandbox sandboxd connect
-```
+- **Copy prompt for agent** — the easy path: send it to the agent and it sets
+  itself up (for MCP: fetch the certificates, then `claude mcp add` the
+  sandbox for the current project).
+- **Copy command** — run it yourself in a terminal on the agent machine.
 
-**3. Paste the command into a terminal on the agent machine** (macOS/Linux
-shell; there is also a PowerShell and an agent-prompt variant). It writes the
-certificates, creates a `docker` context, and verifies the connection:
+The command carries only the public CA certificate and a one-time token
+(single use, expires in 5 minutes — run it right away). The agent machine
+trades the token for a client certificate that lives ~24 hours, so no
+long-lived key ever sits in a chat log; share a fresh command for the next
+session. The old direct-embed command, which contains the private key, is
+still there under *Advanced*.
+
+**3. Use it:**
 
 ```sh
 docker --context sandbox run -d -p 39300:80 nginx
 curl http://<your-LAN-IP>:39300   # 200 ✓
 ```
 
-That's it. The agent now has a full Docker CLI pointed at the sandbox: build,
-run, compose, exec, logs. Anyone holding the connection command controls the
-sandbox — don't paste it into shared chats.
+Every connection type also creates this `docker` context, so the CLI works
+even when the agent talks to the sandbox through MCP.
+
+**Shared agent machine?** Each person (or project) exports
+`AGENT_SANDBOX_DIR` before running the command, so their certificates land in
+their own directory instead of the default `~/.agent-sandbox/<name>`. Give
+each one its own project label: every generated command issues its own
+certificate (`CN=agent-<label>`), shown per client under *Recent connections*.
 
 ## What the agent can and cannot do
 
@@ -110,6 +125,7 @@ Every flag has an environment variable of the same name; see
 | `SANDBOX_HOST_IP` | *(empty)* | your LAN IP; goes into the server cert SAN. Empty = localhost-only |
 | `SANDBOX_PORT_RANGE` | `39300-39399` | host ports inner containers may publish |
 | `SANDBOX_API_PORT` | `2376` | mTLS policy proxy port |
+| `SANDBOX_ENROLL_PORT` | `2377` | TLS enrollment port: one-time tokens exchange a short-lived client cert here |
 | `SANDBOX_UI_PORT` | `8080` | web UI port (publish on `127.0.0.1` only) |
 | `SANDBOX_DATA_DIR` | `/var/lib/agent-sandbox` | PKI + config inside the container |
 | `SANDBOX_DOCKER_ROOT` | `/var/lib/docker` | inner daemon data root |
@@ -162,7 +178,7 @@ Requirements: Go 1.26+, Docker. No third-party Go dependencies.
 ## Roadmap
 
 - [x] **M1** — supervisor, PKI, policy proxy, `sandboxd connect`, Dockerfile
-- [ ] **M2** — full web UI (vi/en): IP entry, three copy tabs, revoke, clean up, deny log
+- [x] **M2** — web UI (vi/en): status, IP entry, one-time-token connections (MCP / Shell / PowerShell), revoke, clean up, recent connections, deny log
 - [ ] **M3** — README/SECURITY, `compose.yaml`, multi-arch CI, GHCR release
 - [ ] **M4** — Docker Desktop extension
 

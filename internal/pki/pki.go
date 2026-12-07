@@ -267,6 +267,63 @@ func (s *Store) ClientPEMs() (ca, cert, key []byte, err error) {
 	return b.caPEM, b.clientCertPEM, b.clientKeyPEM, nil
 }
 
+// IssueClientCert signs a fresh short-lived client certificate with the
+// current CA, without touching the stored certificate set: enrolled material
+// lives only on the agent machine and dies by TTL. An empty cn means the
+// default "agent"; a label suffix (agent-<label>) lets tenants on a shared
+// machine keep distinguishable identities. ttl rounds down to a minimum of
+// one minute.
+func (s *Store) IssueClientCert(ttl time.Duration, cn string) (certPEM, keyPEM []byte, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.bundle.Load()
+	if b == nil {
+		return nil, nil, errors.New("agent-sandbox: certificate store is not loaded")
+	}
+	if cn == "" {
+		cn = clientCN
+	}
+	caCert, err := parseCertPEM(b.caPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	caKey, err := parseKeyPEM(b.caKeyPEM)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ca-key.pem: %w", err)
+	}
+	if ttl < time.Minute {
+		ttl = time.Minute
+	}
+	key, der, err := issue(caCert, caCert.Raw, caKey, leafParams{
+		commonName: cn, clientAuth: true, validity: ttl,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return pemBlock("CERTIFICATE", der), marshalKeyPem(key), nil
+}
+
+// EnrollTLSConfig is the TLS configuration for the enrollment listener: the
+// same server certificate chain as the proxy, but a client certificate is
+// optional (the bearer token does the authenticating). GetConfigForClient
+// keeps rotations hot, matching TLSConfig.
+func (s *Store) EnrollTLSConfig() *tls.Config {
+	b := s.bundle.Load()
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		Certificates: []tls.Certificate{*b.serverTLS},
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			cur := s.bundle.Load()
+			return &tls.Config{
+				MinVersion:   tls.VersionTLS12,
+				ClientAuth:   tls.VerifyClientCertIfGiven,
+				Certificates: []tls.Certificate{*cur.serverTLS},
+			}, nil
+		},
+	}
+}
+
 // Info describes a loaded certificate set, for the status command.
 type Info struct {
 	HostIP         string    `json:"hostIP"`
@@ -416,6 +473,8 @@ type leafParams struct {
 	serverAuth bool
 	clientAuth bool
 	hostIP     string
+	// validity defaults to leafValidity when zero.
+	validity time.Duration
 }
 
 func newCA() (*ecdsa.PrivateKey, []byte, error) {
@@ -442,11 +501,20 @@ func issue(parent *x509.Certificate, parentDER []byte, signer *ecdsa.PrivateKey,
 	if err != nil {
 		return nil, nil, err
 	}
+	// Long-lived leaves get the usual 1h backdating; short-lived ones (the
+	// enrollment certs) only a minute, so the TTL is what the caller asked
+	// for.
+	notBefore := time.Now().Add(-time.Hour)
+	notAfter := time.Now().Add(leafValidity)
+	if p.validity > 0 {
+		notBefore = time.Now().Add(-time.Minute)
+		notAfter = time.Now().Add(p.validity)
+	}
 	tpl := &x509.Certificate{
 		SerialNumber: randomSerial(),
 		Subject:      pkix.Name{Organization: []string{organization}, CommonName: p.commonName},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(leafValidity),
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 	}
 	switch {
