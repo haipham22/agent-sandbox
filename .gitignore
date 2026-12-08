@@ -5,6 +5,9 @@
 # npm launcher dependencies (none at runtime, but pnpm creates the folder)
 node_modules/
 
+# copied from the repo root by `prepack` so the npm page has a README
+/npx/README.md
+
 # local env
 .env
 

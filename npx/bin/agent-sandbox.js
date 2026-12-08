@@ -18,7 +18,7 @@ Usage:
 Options:
   --host-ip <ip>     LAN IP the agent machine reaches this host at (auto-detected)
   --label <name>     project label for the token (letters, digits, dashes)
-  --image <ref>      sandbox image (default ghcr.io/haipham22/agent-sandbox:latest)
+  --image <ref>      sandbox image (default: the image of this launcher's version)
   --memory <size>    memory limit for the sandbox, e.g. 6g
   --allow-hosts <ip> publish the owner page on this address instead of 127.0.0.1
                      (e.g. 0.0.0.0 = every LAN machine can open it — it has no login)

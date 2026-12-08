@@ -4,6 +4,7 @@
 // the local docker CLI and the sandbox UI on 127.0.0.1 — nothing else.
 
 import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline';
 
@@ -11,8 +12,19 @@ import { pickHostIP } from './host-ip.js';
 import { allocateInstance, BASE, validLabel } from './instances.js';
 import { formatLogLine } from './sandbox-log.js';
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+/**
+ * The image tag a launcher version runs: a published launcher pulls the image
+ * built in the same release run (0.2.0 → :0.2.0, 0.2.1-next.57 → :0.2.1-next.57),
+ * so launcher and sandboxd never drift apart; a source checkout (*-dev) follows main.
+ */
+export function imageTag(v) {
+  return v.endsWith('-dev') ? 'next' : v;
+}
+
 export const DEFAULTS = {
-  image: 'ghcr.io/haipham22/agent-sandbox:latest',
+  image: `ghcr.io/haipham22/agent-sandbox:${imageTag(version)}`,
   name: 'agent-sandbox',
   apiPort: 2376,
   enrollPort: 2377,

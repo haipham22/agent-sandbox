@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { pickHostIP } from '../src/host-ip.js';
 import { allocateInstance, validLabel } from '../src/instances.js';
-import { banner, portsFromEnv, runArgs, uiHostOf } from '../src/launcher.js';
+import { banner, imageTag, portsFromEnv, runArgs, uiHostOf } from '../src/launcher.js';
 import { formatLogLine } from '../src/sandbox-log.js';
 
 const v4 = (address, internal = false) => ({ address, family: 'IPv4', internal });
@@ -120,4 +120,10 @@ test('runArgs publishes an added sandbox 1:1 and tells sandboxd its ports', () =
   // The default sandbox keeps its historical ports and needs no overrides.
   const def = runArgs({ image: 'img', name: 'agent-sandbox', hostIP: '10.0.0.5' }).join(' ');
   assert.ok(def.includes('-p 2378:2378') && !def.includes('SANDBOX_MCP_PORT'), def);
+});
+
+test('imageTag pins a published launcher to its own image and a checkout to next', () => {
+  assert.equal(imageTag('0.2.0'), '0.2.0');
+  assert.equal(imageTag('0.2.1-next.57'), '0.2.1-next.57');
+  assert.equal(imageTag('0.0.0-dev'), 'next');
 });

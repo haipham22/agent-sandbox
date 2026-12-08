@@ -230,10 +230,13 @@ docker build -t agent-sandbox:dev .
 node npx/bin/agent-sandbox.js --image agent-sandbox:dev
 ```
 
-Releasing a new version is one line: edit the [`VERSION`](VERSION) file and
-push to `main` — CI builds the image (amd64 + arm64) for ghcr.io and, if the
-repo is opted in (`PUBLISH_NPM` variable + `NPM_TOKEN` secret), publishes the
-launcher package to npm with the same version.
+Every push to `main` publishes a pre-release: image
+`ghcr.io/haipham22/agent-sandbox:<next patch>-next.<run>` (and `:next`) and the
+launcher under npm dist-tag `next` (`npx -y @haipham22/agent-sandbox@next`).
+A release is a tag: `git tag v0.2.0 && git push origin v0.2.0` publishes
+`:0.2.0`, `:0.2` and `:latest`, npm dist-tag `latest` and a GitHub Release.
+npm publishing is opt-in (`PUBLISH_NPM` variable + `NPM_TOKEN` secret). A
+launcher always pulls the image of its own version, so the two never drift.
 
 Requirements: Go 1.26+, Docker, Node.js 20+ with pnpm. Go dependencies:
 [`govern`](https://github.com/haipham22/govern) (service lifecycle) and zap
