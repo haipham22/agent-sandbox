@@ -1,0 +1,27 @@
+# Weekly dependency bumps, one grouped PR per ecosystem. Every PR runs ci.yml,
+# whose `make check` also fails when a Go bump pulls SSH into the dependency tree.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker # base images in the Dockerfile (golang, docker:dind)
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
