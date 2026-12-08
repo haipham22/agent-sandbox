@@ -102,6 +102,9 @@ jobs:
     if: ${{ vars.PUBLISH_NPM == 'true' }}
     needs: [version, image] # the launcher pulls the image tagged with its own version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) + provenance; NPM_TOKEN is the fallback
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
