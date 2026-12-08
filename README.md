@@ -233,10 +233,12 @@ node npx/bin/agent-sandbox.js --image agent-sandbox:dev
 Every push to `main` publishes a pre-release: image
 `ghcr.io/haipham22/agent-sandbox:<next patch>-next.<run>` (and `:next`) and the
 launcher under npm dist-tag `next` (`npx -y @haipham22/agent-sandbox@next`).
-A release is a tag: `git tag v0.2.0 && git push origin v0.2.0` publishes
-`:0.2.0`, `:0.2` and `:latest`, npm dist-tag `latest` and a GitHub Release.
-npm publishing is opt-in (`PUBLISH_NPM` variable + `NPM_TOKEN` secret). A
-launcher always pulls the image of its own version, so the two never drift.
+A release is one line: bump the [`VERSION`](VERSION) file and push to `main` —
+the run publishes `:X.Y.Z`, `:X.Y` and `:latest`, npm dist-tag `latest`, and
+creates the `vX.Y.Z` tag with a GitHub Release.
+npm publishing is opt-in (`PUBLISH_NPM` variable) and goes through trusted
+publishing (OIDC), no token. A launcher always pulls the image of its own
+version, so the two never drift.
 
 Requirements: Go 1.26+, Docker, Node.js 20+ with pnpm. Go dependencies:
 [`govern`](https://github.com/haipham22/govern) (service lifecycle) and zap
