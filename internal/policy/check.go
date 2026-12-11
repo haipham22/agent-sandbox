@@ -96,7 +96,7 @@ type createBody struct {
 type hostConfig struct {
 	Privileged        bool                     `json:"Privileged"`
 	CapAdd            []string                 `json:"CapAdd"`
-	Devices           []json.RawMessage        `json:"Devices"`
+	Devices           []deviceMapping          `json:"Devices"`
 	DeviceRequests    []json.RawMessage        `json:"DeviceRequests"`
 	DeviceCgroupRules []string                 `json:"DeviceCgroupRules"`
 	PidMode           string                   `json:"PidMode"`
@@ -112,6 +112,26 @@ type hostConfig struct {
 	Binds             []string                 `json:"Binds"`
 	Mounts            []mount                  `json:"Mounts"`
 	PortBindings      map[string][]portBinding `json:"PortBindings"`
+}
+
+// deviceMapping is one --device entry of a create/update request.
+type deviceMapping struct {
+	PathOnHost        string `json:"PathOnHost"`
+	PathInContainer   string `json:"PathInContainer"`
+	CgroupPermissions string `json:"CgroupPermissions"`
+}
+
+// kvmDevice is the only device an owner can opt into (--allow-kvm).
+const kvmDevice = "/dev/kvm"
+
+// isKVM reports whether d maps /dev/kvm to the same path, with at most rwm.
+func (d deviceMapping) isKVM() bool {
+	inside := d.PathInContainer
+	if inside == "" {
+		inside = d.PathOnHost
+	}
+	return filepath.Clean(d.PathOnHost) == kvmDevice && filepath.Clean(inside) == kvmDevice &&
+		strings.Trim(d.CgroupPermissions, "rwm") == ""
 }
 
 type mount struct {
@@ -164,9 +184,16 @@ func (c Config) validateHostConfig(h *hostConfig) Decision {
 		return deny("adding kernel capabilities (--cap-add) is not allowed",
 			"run without --cap-add; the default capability set already covers most apps")
 	}
-	if len(h.Devices) > 0 {
+	for _, d := range h.Devices {
+		if d.isKVM() {
+			if c.AllowKVM {
+				continue
+			}
+			return deny("the KVM device (/dev/kvm) is off for this sandbox",
+				"ask the sandbox owner to start it with --allow-kvm")
+		}
 		return deny("exposing host devices (--device) inside the sandbox is not allowed",
-			"do not pass --device; use a regular file or a network service instead")
+			"do not pass --device; use a regular file or a network service instead (only /dev/kvm can be enabled, by the owner)")
 	}
 	if len(h.DeviceRequests) > 0 {
 		return deny("requesting host hardware (--gpus) inside the sandbox is not allowed",

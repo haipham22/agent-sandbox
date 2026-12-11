@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { pickHostIP } from '../src/host-ip.js';
 import { allocateInstance, validLabel } from '../src/instances.js';
-import { banner, imageTag, portsFromEnv, runArgs, uiHostOf } from '../src/launcher.js';
+import { banner, imageTag, kvmNotice, LaunchError, portsFromEnv, runArgs, uiHostOf } from '../src/launcher.js';
 import { formatLogLine } from '../src/sandbox-log.js';
 
 const v4 = (address, internal = false) => ({ address, family: 'IPv4', internal });
@@ -126,4 +126,19 @@ test('imageTag pins a published launcher to its own image and a checkout to next
   assert.equal(imageTag('0.2.0'), '0.2.0');
   assert.equal(imageTag('0.2.1-next.57'), '0.2.1-next.57');
   assert.equal(imageTag('0.0.0-dev'), 'next');
+});
+
+test('runArgs passes SANDBOX_ALLOW_KVM only with --allow-kvm', () => {
+  const base = { image: 'i', name: 'n', hostIP: '10.0.0.5' };
+  assert.ok(!runArgs(base).includes('SANDBOX_ALLOW_KVM=true'));
+  const args = runArgs({ ...base, kvm: true });
+  assert.ok(args.includes('SANDBOX_ALLOW_KVM=true'));
+  assert.equal(args[args.indexOf('--device') + 1], '/dev/kvm');
+  assert.equal(args.at(-1), 'i', 'the image stays last');
+});
+
+test('kvmNotice refuses hosts without KVM and Docker Desktop', () => {
+  assert.throws(() => kvmNotice(() => false, () => 'Ubuntu 26.04'), LaunchError);
+  assert.throws(() => kvmNotice(() => true, () => 'Docker Desktop'), /Docker Desktop/);
+  assert.match(kvmNotice(() => true, () => 'Ubuntu 26.04 LTS'), /allow-kvm/);
 });

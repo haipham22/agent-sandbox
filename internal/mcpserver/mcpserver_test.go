@@ -21,14 +21,21 @@ import (
 // server is served over real HTTP so RemoteAddr, headers and status codes are
 // exercised end to end.
 type fixture struct {
-	url    string
-	tokens *enroll.Store
-	px     *proxy.Server
-	mcp    *Server
+	url        string
+	tokens     *enroll.Store
+	px         *proxy.Server
+	mcp        *Server
+	lastCreate []byte
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newFixtureWithPolicy(t, policy.DefaultConfig())
+}
+
+func newFixtureWithPolicy(t *testing.T, pol policy.Config) *fixture {
+	t.Helper()
+	f := &fixture{}
 	sock := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -44,7 +51,8 @@ func newFixture(t *testing.T) *fixture {
 	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `[{"Id":"0123456789abcdef","Names":["/web"],"Image":"nginx","State":"running","Status":"Up","Ports":[{"PublicPort":29300,"PrivatePort":80,"Type":"tcp"}]}]`)
 	})
-	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
+		f.lastCreate, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"Id":"fedcba9876543210"}`)
 	})
@@ -55,13 +63,14 @@ func newFixture(t *testing.T) *fixture {
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 
-	tokens := enroll.NewTokenStore(time.Minute)
-	px := proxy.New(proxy.Options{InnerSocket: sock, Policy: policy.DefaultConfig()})
-	m := New(Options{Name: "sandbox", Version: "test", Tokens: tokens, Docker: px,
+	f.tokens = enroll.NewTokenStore(time.Minute)
+	f.px = proxy.New(proxy.Options{InnerSocket: sock, Policy: pol})
+	f.mcp = New(Options{Name: "sandbox", Version: "test", Tokens: f.tokens, Docker: f.px,
 		HostIP: func() string { return "192.168.0.42" }, PortMin: 29300, PortMax: 29399})
-	hs := httptest.NewServer(m)
+	hs := httptest.NewServer(f.mcp)
 	t.Cleanup(hs.Close)
-	return &fixture{url: hs.URL, tokens: tokens, px: px, mcp: m}
+	f.url = hs.URL
+	return f
 }
 
 type reply struct {
@@ -199,12 +208,16 @@ func TestPolicyAppliesThroughMCP(t *testing.T) {
 	if !isErr || !strings.Contains(txt, "outside the allowed range 29300-29399") {
 		t.Fatalf("out-of-range port: want the policy's reason verbatim, got %q", txt)
 	}
+	txt, isErr = f.call(t, s, "run_container", map[string]any{"image": "budtmo/docker-android", "kvm": true})
+	if !isErr || !strings.Contains(txt, "--allow-kvm") {
+		t.Fatalf("kvm without --allow-kvm: want the policy's reason, got %q", txt)
+	}
 	txt, isErr = f.call(t, s, "run_container", map[string]any{"image": "nginx", "name": "web", "ports": []string{"29300:80"}})
 	if isErr || !strings.Contains(txt, "http://192.168.0.42:29300") {
 		t.Fatalf("allowed run: %q", txt)
 	}
 	denies := f.px.DenyLog()
-	if len(denies) != 1 || denies[0].CN != "mcp-web" {
+	if len(denies) != 2 || denies[0].CN != "mcp-web" || denies[1].CN != "mcp-web" {
 		t.Errorf("deny log must attribute MCP calls to mcp-web: %+v", denies)
 	}
 	var seen bool
@@ -215,6 +228,17 @@ func TestPolicyAppliesThroughMCP(t *testing.T) {
 	}
 	if !seen {
 		t.Errorf("recent connections must show the MCP client: %+v", f.px.RecentConnections())
+	}
+
+	pol := policy.DefaultConfig()
+	pol.AllowKVM = true
+	fk := newFixtureWithPolicy(t, pol)
+	sk := fk.initialize(t, map[string]string{"Authorization": "Bearer " + mint(t, fk, "emu")})
+	if txt, isErr := fk.call(t, sk, "run_container", map[string]any{"image": "budtmo/docker-android", "name": "emu", "kvm": true}); isErr {
+		t.Fatalf("kvm with --allow-kvm: %q", txt)
+	}
+	if !bytes.Contains(fk.lastCreate, []byte(`"PathOnHost":"/dev/kvm"`)) {
+		t.Errorf("create payload missing /dev/kvm mapping: %s", fk.lastCreate)
 	}
 }
 

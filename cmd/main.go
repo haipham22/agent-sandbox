@@ -65,6 +65,7 @@ type config struct {
 	DockerRoot  string `mapstructure:"sandbox_docker_root" default:"/var/lib/docker"`
 	InnerSocket string `mapstructure:"sandbox_inner_socket" default:"/run/inner/docker.sock"`
 	DockerdBin  string `mapstructure:"sandbox_dockerd_bin" default:"dockerd"`
+	AllowKVM    bool   `mapstructure:"sandbox_allow_kvm" default:"false"`
 }
 
 func loadConfig() (*config, error) {

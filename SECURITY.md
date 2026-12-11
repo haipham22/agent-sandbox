@@ -17,7 +17,8 @@ user.
 1. **Policy proxy (layer 1).** Every Docker API call — from MCP tools and
    from the docker CLI alike — is inspected by the same policy before it
    reaches the sandbox's daemon. Refused: privileged mode, extra
-   capabilities, host devices, host namespace modes, unsafe security options,
+   capabilities, host devices (except `/dev/kvm` when the owner passes
+   `--allow-kvm`), host namespace modes, unsafe security options,
    sysctls, custom runtimes, bind mounts of the sandbox's own filesystem
    (including a bind of `/`, which would expose the certificate store),
    any `docker.sock`, ports outside the allowed range, daemon-wide APIs
@@ -63,6 +64,10 @@ revoked — use short lifetimes and one token per person or project.
   the network from the agent. Restricting egress is on the roadmap.
 - **Residual risk of Docker Desktop.** Folders Docker Desktop shares with its
   VM (`/Users`, `/home`) are reachable to a sandbox escape that breaks layer 2.
+- **KVM passthrough (`--allow-kvm`).** Off by default. When turned on (Linux
+  hosts with native Docker Engine only), inner containers may open `/dev/kvm`,
+  exposing the host's KVM subsystem to the workload inside the sandbox. Enable
+  it only for sandboxes that need hardware virtualization.
 - **The MCP client IP is the Docker gateway.** Behind Docker Desktop,
   *Recent connections* shows the gateway address (often `192.168.65.1`), not
   the agent machine's real address. Use project labels to tell agents apart.

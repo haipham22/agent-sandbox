@@ -70,6 +70,14 @@ func serve() {
 	m := graceful.NewManager(context.Background(), graceful.WithLogger(logger))
 	ctx := m.Context()
 
+	if cfg.AllowKVM {
+		if _, err := os.Stat("/dev/kvm"); err != nil {
+			logger.Warnw("KVM passthrough is on but /dev/kvm is missing here; containers asking for it will fail to start", "error", err)
+		} else {
+			logger.Infow("KVM passthrough on: inner containers may map /dev/kvm")
+		}
+	}
+
 	store := pki.NewStore(cfg.DataDir)
 	if err := store.Ensure(cfg.HostIP); err != nil {
 		logger.Fatalw("certificates", "error", err)
@@ -123,7 +131,7 @@ func serve() {
 	// CLI over the network and for the MCP server in-process.
 	px := proxy.New(proxy.Options{
 		InnerSocket: cfg.InnerSocket,
-		Policy:      policy.Config{PortMin: cfg.PortMin, PortMax: cfg.PortMax},
+		Policy:      policy.Config{PortMin: cfg.PortMin, PortMax: cfg.PortMax, AllowKVM: cfg.AllowKVM},
 		LogOutput:   os.Stdout,
 	})
 	serveHTTP(m, logger, "policy proxy (mTLS)", cfg.APIPort, store.TLSConfig(), px)

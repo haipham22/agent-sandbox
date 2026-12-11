@@ -446,3 +446,49 @@ func TestSecurityOptNoNewPrivilegesAllowed(t *testing.T) {
 		}
 	}
 }
+
+func TestKVMDevice(t *testing.T) {
+	kvm := map[string]string{"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rwm"}
+	create := func(devs ...map[string]string) []byte {
+		return mkCreate(t, "budtmo/docker-android", map[string]any{"Devices": devs}, nil)
+	}
+
+	off := DefaultConfig()
+	if d := off.Check("POST", "/containers/create", nil, create(kvm)); !d.Deny || !strings.Contains(d.Reason, "--allow-kvm") {
+		t.Errorf("kvm without --allow-kvm: want a deny naming the flag, got %+v", d)
+	}
+
+	on := DefaultConfig()
+	on.AllowKVM = true
+	allowed := []map[string]string{
+		kvm,
+		{"PathOnHost": "/dev/kvm"},
+		{"PathOnHost": "/dev/../dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rw"},
+	}
+	for _, dev := range allowed {
+		if d := on.Check("POST", "/containers/create", nil, create(dev)); d.Deny {
+			t.Errorf("kvm %v with --allow-kvm was denied: %s", dev, d.Reason)
+		}
+	}
+	if d := on.Check("POST", "/containers/web/update", nil, body(t, map[string]any{"Devices": []any{kvm}})); d.Deny {
+		t.Errorf("update with kvm was denied: %s", d.Reason)
+	}
+
+	denied := []map[string]string{
+		{"PathOnHost": "/dev/sda"},
+		{"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/sda"},
+		{"PathOnHost": "/dev/kvm", "CgroupPermissions": "rwmx"},
+		{"PathOnHost": "/dev/mem", "PathInContainer": "/dev/kvm"},
+	}
+	for _, dev := range denied {
+		if d := on.Check("POST", "/containers/create", nil, create(dev)); !d.Deny || !strings.Contains(d.Reason, "device") {
+			t.Errorf("%v must stay denied even with --allow-kvm, got %+v", dev, d)
+		}
+	}
+	if d := on.Check("POST", "/containers/create", nil, create(kvm, map[string]string{"PathOnHost": "/dev/sda"})); !d.Deny {
+		t.Error("kvm must not smuggle a second device through")
+	}
+	if d := on.Check("POST", "/containers/create", nil, mkCreate(t, "x", map[string]any{"Privileged": true, "Devices": []any{kvm}}, nil)); !d.Deny {
+		t.Error("--allow-kvm must not relax --privileged")
+	}
+}
