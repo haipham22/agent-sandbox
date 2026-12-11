@@ -77,7 +77,7 @@ the registration command and a ready-made prompt for the agent.
 
 Options: `--host-ip <ip>` (override the detected LAN IP), `--label <name>`
 (project label, shown per session under *Recent connections*),
-`--memory 6g`, `--verbose`, `--image <ref>`.
+`--memory 6g`, `--allow-kvm`, `--verbose`, `--image <ref>`.
 
 ### Managing the sandbox's containers
 
@@ -150,7 +150,7 @@ self-correct:
 
 | Requested | Verdict |
 |---|---|
-| `--privileged`, `--cap-add`, `--device`, `--gpus`, `--device-cgroup-rule` | refused |
+| `--privileged`, `--cap-add`, `--device`, `--gpus`, `--device-cgroup-rule` | refused (`--allow-kvm` allows `/dev/kvm` only) |
 | `--pid host`, `--ipc host`, `--network host`, other host namespace modes | refused |
 | `--security-opt unconfined` / `label=disable`, `--sysctl`, `--cgroup-parent`, custom `--runtime` | refused |
 | Bind-mounting `/run`, `/var/run`, `/var/lib/docker`, `/var/lib/agent-sandbox`, `/proc`, `/sys`, `/dev`, or any `docker.sock` | refused |
@@ -189,6 +189,7 @@ Notes:
 | `SANDBOX_DOCKER_ROOT` | `/var/lib/docker` | inner daemon data root |
 | `SANDBOX_INNER_SOCKET` | `/run/inner/docker.sock` | inner unix socket |
 | `SANDBOX_DOCKERD_BIN` | `dockerd` | dockerd binary to supervise |
+| `SANDBOX_ALLOW_KVM` | `false` | allow inner containers to map `/dev/kvm` (`--allow-kvm`) |
 
 ## Security model
 
@@ -219,6 +220,16 @@ Notes:
 **Not protected:** what the agent does *with* its sandbox — it can reach the
 LAN and the internet from inside. Restricting egress (e.g. a flag to block LAN
 ranges) is on the roadmap.
+
+### Android emulators and other VMs (`--allow-kvm`)
+
+Off by default. `npx -y @haipham22/agent-sandbox --allow-kvm` (or `add <label>
+--allow-kvm`) lets containers in that sandbox map exactly `/dev/kvm` — every
+other device and `--privileged` stay denied. The agent then runs e.g. an
+Android emulator with `run_container` `kvm: true` (or `docker run --device
+/dev/kvm`). Needs Docker Engine on a Linux host with KVM; Docker Desktop runs
+containers in a VM without `/dev/kvm` and is refused. KVM widens the kernel
+surface the agent can reach, so turn it on only for sandboxes that need it.
 
 ## Building from source
 

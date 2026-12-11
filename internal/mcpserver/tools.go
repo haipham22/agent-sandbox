@@ -148,6 +148,7 @@ func (s *Server) toolset() []tool {
 				"workdir": str("Working directory"),
 				"detach":  flag("Return right after start (default true); false waits for exit and returns the logs"),
 				"remove":  flag("Remove the container when it exits"),
+				"kvm":     flag("Map /dev/kvm into the container for hardware-accelerated VMs, e.g. an Android emulator. Works only when the sandbox owner started the sandbox with --allow-kvm"),
 			}, "image")},
 		{name: "start_container", run: s.simpleContainer(http.MethodPost, "/start", "Started"),
 			description: "Start a stopped container.", schema: obj(map[string]any{"container": containerArg}, "container")},
@@ -307,6 +308,7 @@ func (s *Server) toolRunContainer(ctx context.Context, sess *session, raw json.R
 		Command, Ports, Volumes       []string
 		Env                           map[string]string
 		Detach, Remove                *bool
+		KVM                           bool
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return badArgs(err)
@@ -341,6 +343,9 @@ func (s *Server) toolRunContainer(ctx context.Context, sess *session, raw json.R
 	hostConfig := map[string]any{"PortBindings": bindings, "Binds": a.Volumes, "NetworkMode": a.Network,
 		// When waiting for the logs, remove after reading them instead.
 		"AutoRemove": remove && detach}
+	if a.KVM { // the policy proxy decides: allowed only under --allow-kvm
+		hostConfig["Devices"] = []map[string]string{{"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rwm"}}
+	}
 	create := map[string]any{"Image": a.Image, "Env": env, "WorkingDir": a.Workdir, "ExposedPorts": exposed, "HostConfig": hostConfig}
 	if len(a.Command) > 0 {
 		create["Cmd"] = a.Command

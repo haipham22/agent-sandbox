@@ -16,6 +16,9 @@ type Config struct {
 	PortMin int
 	PortMax int
 	MaxBody int
+	// AllowKVM lets inner containers map exactly /dev/kvm (hardware
+	// virtualization, e.g. Android emulators). Every other device stays denied.
+	AllowKVM bool
 }
 
 // DefaultConfig matches deployment/.env.example defaults.

@@ -4,7 +4,7 @@
 // the local docker CLI and the sandbox UI on 127.0.0.1 — nothing else.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline';
 
@@ -45,8 +45,21 @@ function docker(args) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
+/** --allow-kvm: refuse early when the host has no KVM (macOS, Windows, nested VMs without it). */
+export function kvmNotice(exists = existsSync, engineOS = () => docker(['info', '--format', '{{.OperatingSystem}}'])) {
+  if (!exists('/dev/kvm')) {
+    throw new LaunchError('--allow-kvm needs /dev/kvm on this machine (Linux with virtualization enabled); it is not here');
+  }
+  // Docker Desktop runs containers in its own VM, which has no /dev/kvm even
+  // when the host does — the sandbox would start but every KVM container fail.
+  if (/docker desktop/i.test(engineOS() ?? '')) {
+    throw new LaunchError('--allow-kvm needs Docker Engine running natively on Linux; Docker Desktop runs containers in a VM without /dev/kvm (install docker-ce and use: docker context use default)');
+  }
+  return '  --allow-kvm: containers in this sandbox may map /dev/kvm (hardware VMs such as Android emulators) — a wider kernel surface than the default.\n';
+}
+
 /** The arguments of `docker run` for the sandbox (exported for tests). */
-export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind = DEFAULTS.uiBind, inst = null }) {
+export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind = DEFAULTS.uiBind, inst = null, kvm = false }) {
   const d = DEFAULTS;
   // Every port is published 1:1 (host = container). sandboxd advertises the
   // ports it listens on — in the MCP URL, the docker CLI commands and every
@@ -81,6 +94,10 @@ export function runArgs({ image, name, hostIP, memory, candidates = [], uiBind =
   if (candidates.length) {
     args.push('-e', `SANDBOX_HOST_IP_CANDIDATES=${candidates.map((c) => `${c.ip}=${c.name}`).join(',')}`);
   }
+  // --privileged does not reliably carry /dev/kvm into the sandbox (it did
+  // not on a Docker 28 Linux host), so map it explicitly, then tell the
+  // policy proxy that inner containers may map it too.
+  if (kvm) args.push('--device', '/dev/kvm', '-e', 'SANDBOX_ALLOW_KVM=true');
   if (memory) args.push('--memory', memory);
   args.push(image);
   return args;
@@ -126,7 +143,7 @@ export function banner(info, { label, uiHost = DEFAULTS.uiBind } = {}) {
 
 /**
  * Starts the sandbox in the foreground. Resolves with the exit code.
- * @param {{image?: string, hostIP?: string, label?: string, memory?: string, verbose?: boolean, allowHosts?: string, out?: NodeJS.WritableStream}} opts
+ * @param {{image?: string, hostIP?: string, label?: string, memory?: string, verbose?: boolean, allowHosts?: string, allowKVM?: boolean, out?: NodeJS.WritableStream}} opts
  */
 export async function up(opts = {}) {
   const out = opts.out ?? process.stdout;
@@ -154,7 +171,8 @@ export async function up(opts = {}) {
   if (uiBind !== DEFAULTS.uiBind) {
     out.write(`  --allow-hosts ${uiBind}: the owner page (no login!) is now reachable from ${uiBind} — every machine on the network can open it.\n`);
   }
-  const dbgArgs = runArgs({ image: opts.image ?? DEFAULTS.image, name, hostIP, memory: opts.memory, candidates: pick.candidates, uiBind });
+  if (opts.allowKVM) out.write(kvmNotice());
+  const dbgArgs = runArgs({ image: opts.image ?? DEFAULTS.image, name, hostIP, memory: opts.memory, candidates: pick.candidates, uiBind, kvm: opts.allowKVM });
   const child = spawn('docker', dbgArgs,
     { stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [child.stdout, child.stderr]) {
@@ -321,7 +339,8 @@ export function add(label, opts = {}) {
     if (!pick.ip) throw new LaunchError('no LAN IPv4 address found — pass one with --host-ip <ip>');
     hostIP = pick.ip;
   }
-  const args = runArgs({ image: opts.image ?? DEFAULTS.image, name: inst.container, hostIP, memory: opts.memory, uiBind: DEFAULTS.uiBind, inst });
+  if (opts.allowKVM) out.write(kvmNotice());
+  const args = runArgs({ image: opts.image ?? DEFAULTS.image, name: inst.container, hostIP, memory: opts.memory, uiBind: DEFAULTS.uiBind, inst, kvm: opts.allowKVM });
   // A labelled instance carries its name: the MCP server name, context name
   // and project label inside all follow it.
   const nameIdx = args.indexOf('--name');
