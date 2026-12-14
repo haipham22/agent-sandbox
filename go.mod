@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/haipham22/govern v0.0.0-20261207122219-86bc23b2ab1a
 	github.com/spf13/cobra v1.10.2
-	go.uber.org/zap v1.27.1
+	go.uber.org/zap v1.28.0
 )
 
 require (
