@@ -4,7 +4,7 @@
 #         publishes 2376 (mTLS API) and 8080 (UI, keep it on 127.0.0.1).
 
 # --- build stage ---
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 ARG VERSION=dev
 COPY go.mod go.sum ./
